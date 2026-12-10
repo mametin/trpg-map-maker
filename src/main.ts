@@ -1,18 +1,44 @@
 import './style.css'
 import {
+  AREA_NAMES,
   GRID,
-  SNAP,
   LINE_STYLE_NAMES,
   OPENING_NAMES,
   SHAPE_NAMES,
-  SYMBOL_NAMES,
+  SNAP,
+  SYMBOL_KINDS,
   newId,
 } from './types'
-import type { Fill, LineStyle, MapDoc, OpeningStyle, Shape, SymbolKind } from './types'
+import type { AreaPattern, Fill, LineStyle, MapDoc, OpeningStyle, Shape, SymbolKind } from './types'
 import { applyHandle, constrainOrtho, handlesOf, isDegenerate, moveShape, normRect } from './geometry'
-import { buildExportSvg, el, gridPattern, renderShape, sortedShapes } from './render'
+import {
+  buildExportSvg,
+  el,
+  fillPatterns,
+  gridPattern,
+  renderDecor,
+  renderShape,
+  sortedShapes,
+} from './render'
+import { SYMBOLS } from './symbols'
 import { sampleDoc } from './sample'
 import { toolIcon } from './icons'
+import {
+  createMap,
+  deleteMap,
+  emptyDoc,
+  initStorage,
+  listMaps,
+  loadClipboard,
+  loadMap,
+  loadUnderlay,
+  saveClipboard,
+  saveMap,
+  saveUnderlay,
+  setCurrentId,
+  validateDoc,
+} from './storage'
+import type { Underlay } from './storage'
 
 // ───────────────────────── ツール定義 ─────────────────────────
 
@@ -22,9 +48,11 @@ type ToolId =
   | 'room'
   | 'opening'
   | 'label'
+  | 'area'
   | 'rect'
   | 'circle'
   | 'line'
+  | 'marker'
   | `sym-${SymbolKind}`
 
 interface ToolDef {
@@ -34,11 +62,25 @@ interface ToolDef {
   hint: string
 }
 
+const symbolTools = (group: string): ToolDef[] =>
+  SYMBOL_KINDS.filter((k) => SYMBOLS[k].group === group).map((k) => ({
+    id: `sym-${k}` as ToolId,
+    label: SYMBOLS[k].name,
+    hint: SYMBOLS[k].inWall
+      ? `壁の上をクリックして「${SYMBOLS[k].name}」を置きます。縦の壁には右のパネルで回転を 90° に。`
+      : `クリックした位置に「${SYMBOLS[k].name}」を置きます。`,
+  }))
+
 const TOOL_GROUPS: { title: string; tools: ToolDef[] }[] = [
   {
     title: '基本',
     tools: [
-      { id: 'select', label: '選択', key: 'v', hint: 'クリックで選択、ドラッグで移動。青い丸をドラッグで変形。Delete で削除。' },
+      {
+        id: 'select',
+        label: '選択',
+        key: 'v',
+        hint: 'クリックで選択、Shift+クリックで追加選択、空き地をドラッグで範囲選択。ドラッグで移動、青い丸で変形。',
+      },
     ],
   },
   {
@@ -48,6 +90,7 @@ const TOOL_GROUPS: { title: string; tools: ToolDef[] }[] = [
       { id: 'room', label: '部屋', key: 'r', hint: 'ドラッグで四角い部屋（壁4本）を作ります。' },
       { id: 'opening', label: '開口', key: 'd', hint: '壁の上をドラッグして出入口・シャッター・窓を作ります。' },
       { id: 'label', label: '文字', key: 't', hint: 'クリックした位置に部屋名などの文字を置きます。' },
+      { id: 'area', label: '床塗り', key: 'f', hint: 'ドラッグした範囲の床をグレーや斜線で塗ります。' },
     ],
   },
   {
@@ -56,22 +99,18 @@ const TOOL_GROUPS: { title: string; tools: ToolDef[] }[] = [
       { id: 'rect', label: '四角', key: 'b', hint: 'ドラッグで机・機材などの四角を描きます。' },
       { id: 'circle', label: '円', key: 'c', hint: '中心からドラッグして円を描きます。' },
       { id: 'line', label: '線', key: 'l', hint: 'ドラッグで線を引きます（道路・配管など）。Shift で斜めも可。' },
+      { id: 'marker', label: '番号', key: 'n', hint: 'クリックするたびに 1, 2, 3… と番号マーカーを置きます。' },
     ],
   },
-  {
-    title: '記号',
-    tools: (Object.keys(SYMBOL_NAMES) as SymbolKind[]).map((k) => ({
-      id: `sym-${k}` as ToolId,
-      label: SYMBOL_NAMES[k],
-      hint: `クリックした位置に「${SYMBOL_NAMES[k]}」記号を置きます。`,
-    })),
-  },
+  { title: '建具', tools: symbolTools('建具') },
+  { title: '設備・家具', tools: symbolTools('設備・家具') },
+  { title: 'TRPG', tools: symbolTools('TRPG') },
+  { title: '屋外・設備', tools: symbolTools('屋外・設備') },
 ]
 const ALL_TOOLS = TOOL_GROUPS.flatMap((g) => g.tools)
 
 // ───────────────────────── 状態 ─────────────────────────
 
-const STORAGE_KEY = 'trpg-map-maker:doc'
 const PREF_KEY = 'trpg-map-maker:prefs'
 const ZOOMS = [0.5, 0.75, 1, 1.25, 1.5, 2, 3]
 
@@ -79,54 +118,37 @@ const defaults = {
   openingStyle: 'gap' as OpeningStyle,
   rectFill: 'white' as Fill,
   rectRounded: false,
+  areaPattern: 'gray' as AreaPattern,
+  areaBorder: false,
   circleStyle: 'solid' as LineStyle,
   lineStyle: 'solid' as LineStyle,
   lineWidth: 1.5,
   labelSize: 13,
-  symbolSize: 30,
+  markerSize: 22,
+  symbolScale: 1,
+  symbolRotation: 0,
+  symbolFlip: false,
 }
 
 const prefs = loadPrefs()
-let doc: MapDoc = loadDoc()
-let selectedId: string | null = null
+let mapId = initStorage()
+setCurrentId(mapId)
+let doc: MapDoc = loadMap(mapId) ?? sampleDoc()
+let underlay: Underlay | null = loadUnderlay(mapId)
+let selected: string[] = []
 let tool: ToolId = 'select'
 let draft: Shape[] = []
 
 type Pt = { x: number; y: number }
 type Drag =
-  | { kind: 'move'; id: string; start: Pt; orig: Shape }
+  | { kind: 'move'; start: Pt; origs: Shape[] }
   | { kind: 'handle'; id: string; key: string; orig: Shape }
   | { kind: 'draw'; start: Pt }
+  | { kind: 'marquee'; start: Pt; cur: Pt; base: string[] }
 let drag: Drag | null = null
 
-function emptyDoc(cols = 40, rows = 28): MapDoc {
-  return { version: 1, cols, rows, shapes: [] }
-}
-
-function validateDoc(raw: unknown): MapDoc | null {
-  if (!raw || typeof raw !== 'object') return null
-  const o = raw as Partial<MapDoc>
-  if (!Array.isArray(o.shapes)) return null
-  const known = Object.keys(SHAPE_NAMES)
-  const shapes = o.shapes
-    .filter((s): s is Shape => !!s && typeof s === 'object' && known.includes((s as Shape).type))
-    .map((s) => ({ ...s, id: typeof s.id === 'string' ? s.id : newId() }))
-  const clamp = (v: unknown, d: number) => (typeof v === 'number' && v >= 5 && v <= 200 ? Math.round(v) : d)
-  return { version: 1, cols: clamp(o.cols, 40), rows: clamp(o.rows, 28), shapes }
-}
-
-function loadDoc(): MapDoc {
-  try {
-    const saved = localStorage.getItem(STORAGE_KEY)
-    if (saved) return validateDoc(JSON.parse(saved)) ?? sampleDoc()
-  } catch {
-    /* 壊れたデータは無視 */
-  }
-  return sampleDoc()
-}
-
-function loadPrefs(): { zoom: number; showGrid: boolean; exportGrid: boolean } {
-  const d = { zoom: 1, showGrid: true, exportGrid: false }
+function loadPrefs(): { zoom: number; showGrid: boolean; exportGrid: boolean; player: boolean } {
+  const d = { zoom: 1, showGrid: true, exportGrid: false, player: false }
   try {
     return { ...d, ...JSON.parse(localStorage.getItem(PREF_KEY) ?? '{}') }
   } catch {
@@ -134,20 +156,26 @@ function loadPrefs(): { zoom: number; showGrid: boolean; exportGrid: boolean } {
   }
 }
 
-function persist() {
+function savePrefs() {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(doc))
     localStorage.setItem(PREF_KEY, JSON.stringify(prefs))
-    savedAt.textContent = `自動保存 ${new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })}`
   } catch {
-    savedAt.textContent = '自動保存できませんでした'
+    /* 無視 */
   }
+}
+
+function persist() {
+  const ok = saveMap(mapId, doc)
+  savedAt.textContent = ok
+    ? `自動保存 ${new Date().toLocaleTimeString('ja-JP', { hour: '2-digit', minute: '2-digit' })}`
+    : '⚠ 保存できませんでした（ブラウザの容量不足）'
+  renderMapSelect()
 }
 
 // ───────────────────────── 履歴（元に戻す） ─────────────────────────
 
-const undoStack: string[] = []
-const redoStack: string[] = []
+let undoStack: string[] = []
+let redoStack: string[] = []
 let pending: string | null = null
 
 function begin() {
@@ -158,7 +186,7 @@ function end() {
   if (pending !== null && pending !== JSON.stringify(doc)) {
     undoStack.push(pending)
     if (undoStack.length > 300) undoStack.shift()
-    redoStack.length = 0
+    redoStack = []
     persist()
   }
   pending = null
@@ -189,7 +217,7 @@ function redo() {
 }
 
 function afterHistoryJump() {
-  if (selectedId && !findShape(selectedId)) selectedId = null
+  selected = selected.filter((id) => findShape(id))
   persist()
   updateHistoryButtons()
   refresh()
@@ -197,8 +225,12 @@ function afterHistoryJump() {
 
 // ───────────────────────── 図形操作 ─────────────────────────
 
-function findShape(id: string | null): Shape | undefined {
+function findShape(id: string | null | undefined): Shape | undefined {
   return id ? doc.shapes.find((s) => s.id === id) : undefined
+}
+
+function selectedShapes(): Shape[] {
+  return doc.shapes.filter((s) => selected.includes(s.id))
 }
 
 function replaceShape(s: Shape) {
@@ -206,37 +238,61 @@ function replaceShape(s: Shape) {
 }
 
 function updateSelected(patch: Partial<Shape>) {
-  const s = findShape(selectedId)
-  if (!s) return
-  commit(() => replaceShape({ ...s, ...patch } as Shape))
+  const targets = selectedShapes()
+  if (!targets.length) return
+  commit(() => targets.forEach((s) => replaceShape({ ...s, ...patch } as Shape)))
 }
 
 function deleteSelected() {
-  if (!selectedId) return
-  const id = selectedId
-  selectedId = null
-  commit(() => (doc.shapes = doc.shapes.filter((s) => s.id !== id)))
+  if (!selected.length) return
+  const ids = selected
+  selected = []
+  commit(() => (doc.shapes = doc.shapes.filter((s) => !ids.includes(s.id))))
+}
+
+function cloneShifted(shapes: Shape[], d: number): Shape[] {
+  return shapes.map((s) => ({ ...moveShape(s, d, d), id: newId() }))
 }
 
 function duplicateSelected() {
-  const s = findShape(selectedId)
-  if (!s) return
-  const copy = { ...moveShape(s, GRID, GRID), id: newId() }
-  selectedId = copy.id
-  commit(() => doc.shapes.push(copy))
+  const copies = cloneShifted(selectedShapes(), GRID)
+  if (!copies.length) return
+  selected = copies.map((s) => s.id)
+  commit(() => doc.shapes.push(...copies))
+}
+
+function copySelected() {
+  const s = selectedShapes()
+  if (s.length) saveClipboard(s)
+}
+
+function paste() {
+  const clip = loadClipboard()
+  if (!clip.length) return
+  const copies = cloneShifted(clip, GRID)
+  saveClipboard(copies)
+  selected = copies.map((s) => s.id)
+  setToolOnly('select')
+  commit(() => doc.shapes.push(...copies))
 }
 
 function reorderSelected(toFront: boolean) {
-  const s = findShape(selectedId)
-  if (!s) return
+  const sel = selectedShapes()
+  if (!sel.length) return
   commit(() => {
-    const rest = doc.shapes.filter((x) => x.id !== s.id)
-    doc.shapes = toFront ? [...rest, s] : [s, ...rest]
+    const rest = doc.shapes.filter((x) => !selected.includes(x.id))
+    doc.shapes = toFront ? [...rest, ...sel] : [...sel, ...rest]
   })
+}
+
+function nextMarkerNum(): string {
+  const nums = doc.shapes.flatMap((s) => (s.type === 'marker' && /^\d+$/.test(s.num) ? [Number(s.num)] : []))
+  return String(nums.length ? Math.max(...nums) + 1 : 1)
 }
 
 function makeDraft(a: Pt, b: Pt, free: boolean): Shape[] {
   const end = free ? b : constrainOrtho(a.x, a.y, b.x, b.y)
+  const box = normRect({ x: a.x, y: a.y, w: b.x - a.x, h: b.y - a.y })
   switch (tool) {
     case 'wall':
       return [{ id: newId(), type: 'wall', x1: a.x, y1: a.y, x2: end.x, y2: end.y }]
@@ -256,26 +312,19 @@ function makeDraft(a: Pt, b: Pt, free: boolean): Shape[] {
         },
       ]
     case 'room': {
-      const r = normRect({ x: a.x, y: a.y, w: b.x - a.x, h: b.y - a.y })
-      if (r.w === 0 || r.h === 0) return []
-      const [x1, y1, x2, y2] = [r.x, r.y, r.x + r.w, r.y + r.h]
+      if (box.w === 0 || box.h === 0) return []
+      const [x1, y1, x2, y2] = [box.x, box.y, box.x + box.w, box.y + box.h]
       return [
         [x1, y1, x2, y1],
         [x2, y1, x2, y2],
         [x2, y2, x1, y2],
         [x1, y2, x1, y1],
-      ].map(([p, q, r2, s]) => ({ id: newId(), type: 'wall', x1: p, y1: q, x2: r2, y2: s }))
+      ].map(([p, q, r, s]) => ({ id: newId(), type: 'wall', x1: p, y1: q, x2: r, y2: s }))
     }
     case 'rect':
-      return [
-        {
-          id: newId(),
-          type: 'rect',
-          ...normRect({ x: a.x, y: a.y, w: b.x - a.x, h: b.y - a.y }),
-          fill: defaults.rectFill,
-          rounded: defaults.rectRounded,
-        },
-      ]
+      return [{ id: newId(), type: 'rect', ...box, fill: defaults.rectFill, rounded: defaults.rectRounded }]
+    case 'area':
+      return [{ id: newId(), type: 'area', ...box, pattern: defaults.areaPattern, border: defaults.areaBorder }]
     case 'circle':
       return [
         {
@@ -299,17 +348,19 @@ app.innerHTML = `
   <header class="topbar">
     <h1>TRPG マップメーカー</h1>
     <div class="actions">
-      <button data-act="new">新規</button>
-      <button data-act="sample">サンプル</button>
-      <button data-act="open">開く</button>
-      <button data-act="save">保存</button>
+      <select id="map-select" title="マップの切り替え"></select>
+      <button data-act="new-map" title="新しいマップを作る">＋ 新規</button>
+      <button data-act="open" title="保存した .json ファイルを新しいマップとして開く">開く</button>
+      <button data-act="save" title=".json ファイルとして保存">保存</button>
       <span class="sep"></span>
       <button data-act="undo" title="Ctrl+Z">↶ 元に戻す</button>
       <button data-act="redo" title="Ctrl+Y">↷ やり直し</button>
       <span class="sep"></span>
+      <label class="check" title="「GMのみ」にした図形を隠します（画面と出力の両方）"><input type="checkbox" id="player-view"> プレイヤー用</label>
       <label class="check"><input type="checkbox" id="export-grid"> マス目も出力</label>
       <button data-act="png" class="primary">PNG出力</button>
       <button data-act="svg">SVG出力</button>
+      <button data-act="print">印刷</button>
     </div>
   </header>
   <div class="body">
@@ -328,6 +379,7 @@ app.innerHTML = `
     </span>
   </footer>
   <input type="file" id="file" accept=".json,application/json" hidden />
+  <input type="file" id="image-file" accept="image/*" hidden />
 `
 
 const toolbar = app.querySelector<HTMLElement>('.toolbar')!
@@ -338,15 +390,29 @@ const hintEl = app.querySelector<HTMLElement>('#hint')!
 const savedAt = app.querySelector<HTMLElement>('#saved')!
 const zoomLabel = app.querySelector<HTMLElement>('#zoom-label')!
 const fileInput = app.querySelector<HTMLInputElement>('#file')!
+const imageInput = app.querySelector<HTMLInputElement>('#image-file')!
 const exportGrid = app.querySelector<HTMLInputElement>('#export-grid')!
+const playerView = app.querySelector<HTMLInputElement>('#player-view')!
+const mapSelect = app.querySelector<HTMLSelectElement>('#map-select')!
 
 const svg = el('svg', { id: 'canvas' })
 const bgRect = el('rect', { x: 0, y: 0, fill: '#fff' })
+const underlayImg = el('image', { 'pointer-events': 'none', preserveAspectRatio: 'none' })
 const gridRect = el('rect', { x: 0, y: 0, fill: 'url(#grid)', 'pointer-events': 'none' })
 const shapesLayer = el('g', { id: 'layer-shapes' })
+const decorLayer = el('g', { id: 'layer-decor' })
 const overlay = el('g', { id: 'layer-overlay' })
 const cursorDot = el('circle', { r: 3, fill: '#1e6fd9', 'pointer-events': 'none', visibility: 'hidden' })
-svg.append(el('defs', {}, gridPattern()), bgRect, gridRect, shapesLayer, overlay, cursorDot)
+svg.append(
+  el('defs', {}, gridPattern(), ...fillPatterns()),
+  bgRect,
+  underlayImg,
+  gridRect,
+  shapesLayer,
+  decorLayer,
+  overlay,
+  cursorDot,
+)
 stage.append(svg)
 
 for (const group of TOOL_GROUPS) {
@@ -368,11 +434,47 @@ for (const group of TOOL_GROUPS) {
   toolbar.append(h, grid)
 }
 
-function setTool(id: ToolId) {
+function setToolOnly(id: ToolId) {
   tool = id
   draft = []
-  if (id !== 'select') selectedId = null
+}
+
+function setTool(id: ToolId) {
+  setToolOnly(id)
+  if (id !== 'select') selected = []
   refresh()
+}
+
+function renderMapSelect() {
+  const maps = listMaps()
+  mapSelect.replaceChildren(
+    ...maps.map((m) => {
+      const o = document.createElement('option')
+      o.value = m.id
+      o.textContent = m.title
+      o.selected = m.id === mapId
+      return o
+    }),
+  )
+}
+
+function switchMap(id: string) {
+  const next = loadMap(id)
+  if (!next) return
+  mapId = id
+  setCurrentId(id)
+  doc = next
+  underlay = loadUnderlay(id)
+  undoStack = []
+  redoStack = []
+  selected = []
+  updateHistoryButtons()
+  renderMapSelect()
+  refresh()
+}
+
+function addMap(d: MapDoc) {
+  switchMap(createMap(d))
 }
 
 // ───────────────────────── 描画 ─────────────────────────
@@ -398,8 +500,18 @@ function render() {
     r.setAttribute('height', String(h))
   }
   gridRect.setAttribute('visibility', prefs.showGrid ? 'visible' : 'hidden')
+  if (underlay && underlay.visible) {
+    underlayImg.setAttribute('href', underlay.data)
+    for (const k of ['x', 'y', 'opacity'] as const) underlayImg.setAttribute(k, String(underlay[k]))
+    underlayImg.setAttribute('width', String(underlay.w))
+    underlayImg.setAttribute('height', String(underlay.h))
+    underlayImg.setAttribute('visibility', 'visible')
+  } else {
+    underlayImg.setAttribute('visibility', 'hidden')
+  }
   zoomLabel.textContent = `${Math.round(prefs.zoom * 100)}%`
-  shapesLayer.replaceChildren(...sortedShapes(doc).map(renderShape))
+  shapesLayer.replaceChildren(...sortedShapes(doc, prefs.player).map(renderShape))
+  decorLayer.replaceChildren(renderDecor(doc))
   renderOverlay()
 }
 
@@ -411,38 +523,57 @@ function renderOverlay() {
     g.setAttribute('pointer-events', 'none')
     overlay.append(g)
   }
-  const s = findShape(selectedId)
-  if (!s) return
-  const node = shapesLayer.querySelector<SVGGElement>(`[data-id="${s.id}"]`)
-  if (!node) return
-  const b = node.getBBox()
-  const pad = 4
-  overlay.append(
-    el('rect', {
-      x: b.x - pad,
-      y: b.y - pad,
-      width: b.width + pad * 2,
-      height: b.height + pad * 2,
-      fill: 'none',
-      stroke: '#1e6fd9',
-      'stroke-width': 1,
-      'stroke-dasharray': '4 3',
-      'pointer-events': 'none',
-    }),
-  )
-  for (const hd of handlesOf(s)) {
+  if (drag?.kind === 'marquee') {
+    const r = normRect({ x: drag.start.x, y: drag.start.y, w: drag.cur.x - drag.start.x, h: drag.cur.y - drag.start.y })
     overlay.append(
-      el('circle', {
-        cx: hd.x,
-        cy: hd.y,
-        r: 5 / Math.max(prefs.zoom, 0.5),
-        fill: '#fff',
+      el('rect', {
+        x: r.x,
+        y: r.y,
+        width: r.w,
+        height: r.h,
+        fill: 'rgba(30,111,217,.08)',
         stroke: '#1e6fd9',
-        'stroke-width': 1.5,
-        'data-handle': hd.key,
-        class: 'handle',
+        'stroke-width': 1,
+        'stroke-dasharray': '4 3',
+        'pointer-events': 'none',
       }),
     )
+  }
+  const sel = selectedShapes()
+  for (const s of sel) {
+    const node = shapesLayer.querySelector<SVGGElement>(`[data-id="${s.id}"]`)
+    if (!node) continue
+    const b = node.getBBox()
+    const pad = 4
+    overlay.append(
+      el('rect', {
+        x: b.x - pad,
+        y: b.y - pad,
+        width: b.width + pad * 2,
+        height: b.height + pad * 2,
+        fill: 'none',
+        stroke: '#1e6fd9',
+        'stroke-width': 1,
+        'stroke-dasharray': '4 3',
+        'pointer-events': 'none',
+      }),
+    )
+  }
+  if (sel.length === 1) {
+    for (const hd of handlesOf(sel[0])) {
+      overlay.append(
+        el('circle', {
+          cx: hd.x,
+          cy: hd.y,
+          r: 5 / Math.max(prefs.zoom, 0.5),
+          fill: '#fff',
+          stroke: '#1e6fd9',
+          'stroke-width': 1.5,
+          'data-handle': hd.key,
+          class: 'handle',
+        }),
+      )
+    }
   }
 }
 
@@ -484,6 +615,18 @@ function numInput(value: number, opts: { min: number; max: number; step: number 
   return i
 }
 
+function textInput(value: string, onCommit: (v: string) => void, id?: string) {
+  const i = document.createElement('input')
+  i.type = 'text'
+  i.value = value
+  if (id) i.id = id
+  i.addEventListener('change', () => onCommit(i.value))
+  i.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') i.blur()
+  })
+  return i
+}
+
 function selectInput<T extends string>(options: Record<T, string>, value: T, onCommit: (v: T) => void) {
   const s = document.createElement('select')
   for (const [k, label] of Object.entries(options) as [T, string][]) {
@@ -497,11 +640,23 @@ function selectInput<T extends string>(options: Record<T, string>, value: T, onC
   return s
 }
 
-function checkInput(value: boolean, onCommit: (v: boolean) => void) {
+function checkInput(value: boolean, onCommit: (v: boolean) => void, indeterminate = false) {
   const i = document.createElement('input')
   i.type = 'checkbox'
   i.checked = value
+  i.indeterminate = indeterminate
   i.addEventListener('change', () => onCommit(i.checked))
+  return i
+}
+
+function rangeInput(value: number, onInput: (v: number) => void) {
+  const i = document.createElement('input')
+  i.type = 'range'
+  i.min = '0.1'
+  i.max = '1'
+  i.step = '0.05'
+  i.value = String(value)
+  i.addEventListener('input', () => onInput(Number(i.value)))
   return i
 }
 
@@ -527,44 +682,50 @@ function note(text: string) {
   return p
 }
 
-const SIZE = { min: 10, max: 2000, step: SNAP }
+const SIZE = { min: 10, max: 4000, step: SNAP }
 const ROTATIONS = { '0': '0°', '45': '45°', '90': '90°', '135': '135°', '180': '180°', '225': '225°', '270': '270°', '315': '315°' }
+const SYMBOL_NAMES = Object.fromEntries(SYMBOL_KINDS.map((k) => [k, SYMBOLS[k].name])) as Record<SymbolKind, string>
 
 function renderPanel() {
   panel.replaceChildren()
-  const s = findShape(selectedId)
-  if (s) {
-    panel.append(selectedPanel(s))
+  const sel = selectedShapes()
+  if (sel.length === 1) {
+    panel.append(selectedPanel(sel[0]))
+    return
+  }
+  if (sel.length > 1) {
+    panel.append(multiPanel(sel))
     return
   }
   const t = toolDefaultsPanel()
   if (t) panel.append(t)
-  panel.append(
-    section(
-      'マップ設定',
-      field(
-        '幅（マス）',
-        numInput(doc.cols, { min: 5, max: 200, step: 1 }, (v) => commit(() => (doc.cols = Math.round(v)))),
-      ),
-      field(
-        '高さ（マス）',
-        numInput(doc.rows, { min: 5, max: 200, step: 1 }, (v) => commit(() => (doc.rows = Math.round(v)))),
-      ),
-      field(
-        'マス目を表示',
-        checkInput(prefs.showGrid, (v) => {
-          prefs.showGrid = v
-          persist()
-          render()
-        }),
-      ),
+  panel.append(mapPanel(), underlayPanel(), helpPanel())
+}
+
+function gmField(shapes: Shape[]) {
+  const all = shapes.every((s) => s.gm)
+  const some = shapes.some((s) => s.gm)
+  return field('GMのみ', checkInput(all, (v) => updateSelected({ gm: v }), some && !all))
+}
+
+function actionRows() {
+  return [
+    row(
+      button('複製', duplicateSelected),
+      button('コピー', copySelected),
+      button('最前面', () => reorderSelected(true)),
+      button('最背面', () => reorderSelected(false)),
     ),
-    section(
-      '操作のヒント',
-      note('V 選択 / W 壁 / R 部屋 / D 開口 / T 文字 / B 四角 / C 円 / L 線'),
-      note('Ctrl+Z 元に戻す、Ctrl+Y やり直し、Ctrl+D 複製、Delete 削除、矢印キーで微調整、Esc で選択ツールへ。'),
-      note('Ctrl+ホイールで拡大縮小。内容はこのブラウザに自動保存されます。'),
-    ),
+    row(button('削除', deleteSelected, 'danger')),
+  ]
+}
+
+function multiPanel(sel: Shape[]): HTMLElement {
+  return section(
+    `${sel.length}個を選択中`,
+    gmField(sel),
+    note('ドラッグや矢印キーでまとめて動かせます。'),
+    ...actionRows(),
   )
 }
 
@@ -573,10 +734,7 @@ function toolDefaultsPanel(): HTMLElement | null {
     case 'opening':
       return section(
         '開口の種類',
-        field(
-          '種類',
-          selectInput(OPENING_NAMES, defaults.openingStyle, (v) => (defaults.openingStyle = v)),
-        ),
+        field('種類', selectInput(OPENING_NAMES, defaults.openingStyle, (v) => (defaults.openingStyle = v))),
         note('壁の上をなぞるように引くと、その部分が出入口になります。'),
       )
     case 'rect':
@@ -584,6 +742,13 @@ function toolDefaultsPanel(): HTMLElement | null {
         '四角の設定',
         field('塗り', selectInput({ white: '白', gray: 'グレー' }, defaults.rectFill, (v) => (defaults.rectFill = v))),
         field('角を丸く', checkInput(defaults.rectRounded, (v) => (defaults.rectRounded = v))),
+      )
+    case 'area':
+      return section(
+        '床塗りの設定',
+        field('模様', selectInput(AREA_NAMES, defaults.areaPattern, (v) => (defaults.areaPattern = v))),
+        field('枠線', checkInput(defaults.areaBorder, (v) => (defaults.areaBorder = v))),
+        note('床塗りは常に一番下に描かれるので、壁や家具の上から塗っても隠れません。'),
       )
     case 'circle':
       return section(
@@ -594,28 +759,130 @@ function toolDefaultsPanel(): HTMLElement | null {
       return section(
         '線の設定',
         field('線', selectInput(LINE_STYLE_NAMES, defaults.lineStyle, (v) => (defaults.lineStyle = v))),
-        field(
-          '太さ',
-          numInput(defaults.lineWidth, { min: 0.5, max: 10, step: 0.5 }, (v) => (defaults.lineWidth = v)),
-        ),
+        field('太さ', numInput(defaults.lineWidth, { min: 0.5, max: 10, step: 0.5 }, (v) => (defaults.lineWidth = v))),
       )
     case 'label':
       return section(
         '文字の設定',
         field('大きさ', numInput(defaults.labelSize, { min: 8, max: 72, step: 1 }, (v) => (defaults.labelSize = v))),
       )
+    case 'marker':
+      return section(
+        '番号の設定',
+        field('大きさ', numInput(defaults.markerSize, { min: 12, max: 80, step: 2 }, (v) => (defaults.markerSize = v))),
+        note(`次に置く番号：${nextMarkerNum()}（置いた後に右のパネルで変更できます）`),
+      )
     default:
       if (tool.startsWith('sym-')) {
+        const def = SYMBOLS[tool.slice(4) as SymbolKind]
         return section(
-          '記号の設定',
+          `${def.name}の設定`,
           field(
-            '大きさ',
-            numInput(defaults.symbolSize, { min: 10, max: 200, step: 5 }, (v) => (defaults.symbolSize = v)),
+            '回転',
+            selectInput(ROTATIONS, String(defaults.symbolRotation) as keyof typeof ROTATIONS, (v) => {
+              defaults.symbolRotation = Number(v)
+            }),
+          ),
+          field('左右反転', checkInput(defaults.symbolFlip, (v) => (defaults.symbolFlip = v))),
+          field(
+            '大きさ（倍）',
+            numInput(defaults.symbolScale, { min: 0.25, max: 5, step: 0.25 }, (v) => (defaults.symbolScale = v)),
+          ),
+          note(
+            def.inWall
+              ? '壁の線の上をクリックして置きます。縦の壁には回転 90°。開く向きは回転と左右反転で変えられます。'
+              : 'クリックした位置に置きます。',
           ),
         )
       }
       return null
   }
+}
+
+function mapPanel(): HTMLElement {
+  return section(
+    'マップ設定',
+    field('名前', textInput(doc.title, (v) => commit(() => (doc.title = v.trim() || '無題のマップ')))),
+    field('幅（マス）', numInput(doc.cols, { min: 5, max: 200, step: 1 }, (v) => commit(() => (doc.cols = Math.round(v))))),
+    field('高さ（マス）', numInput(doc.rows, { min: 5, max: 200, step: 1 }, (v) => commit(() => (doc.rows = Math.round(v))))),
+    field(
+      'マス目を表示',
+      checkInput(prefs.showGrid, (v) => {
+        prefs.showGrid = v
+        savePrefs()
+        render()
+      }),
+    ),
+    field(
+      '1マスの長さ',
+      numInput(doc.scale.value, { min: 0.01, max: 10000, step: 0.5 }, (v) => commit(() => (doc.scale = { ...doc.scale, value: v }))),
+    ),
+    field('単位', textInput(doc.scale.unit, (v) => commit(() => (doc.scale = { ...doc.scale, unit: v.trim() || 'm' })))),
+    field('縮尺を表示', checkInput(doc.scale.show, (v) => commit(() => (doc.scale = { ...doc.scale, show: v })))),
+    field('方位（N）を表示', checkInput(doc.compass, (v) => commit(() => (doc.compass = v)))),
+    row(
+      button('このマップを複製', () => addMap({ ...structuredClone(doc), title: `${doc.title} のコピー` })),
+      button('サンプルを追加', () => addMap(sampleDoc())),
+    ),
+    row(button('このマップを削除', deleteCurrentMap, 'danger')),
+  )
+}
+
+function deleteCurrentMap() {
+  if (!confirm(`「${doc.title}」を削除しますか？この操作は元に戻せません。`)) return
+  deleteMap(mapId)
+  const rest = listMaps()
+  if (rest.length) switchMap(rest[0].id)
+  else addMap(emptyDoc('マップ 1'))
+}
+
+function setUnderlay(u: Underlay | null) {
+  if (!saveUnderlay(mapId, u)) {
+    alert('下絵が大きすぎて保存できませんでした。小さめの画像を使ってください。（表示はこのまま使えます）')
+  }
+  underlay = u
+}
+
+function underlayPanel(): HTMLElement {
+  if (!underlay) {
+    return section(
+      '下絵',
+      note('画像を半透明で敷いて、なぞって描けます。下絵は画面にだけ表示され、出力には含まれません。'),
+      row(button('画像を読み込む', () => imageInput.click())),
+    )
+  }
+  const u = underlay
+  const ratio = u.h / u.w
+  const upd = (patch: Partial<Underlay>, rerender = true) => {
+    setUnderlay({ ...u, ...patch })
+    render()
+    if (rerender) renderPanel()
+  }
+  return section(
+    '下絵',
+    field('表示', checkInput(u.visible, (v) => upd({ visible: v }))),
+    field('濃さ', rangeInput(u.opacity, (v) => upd({ opacity: v }, false))),
+    field('幅（px）', numInput(Math.round(u.w), { min: 20, max: 8000, step: 10 }, (v) => upd({ w: v, h: v * ratio }))),
+    field('X（px）', numInput(Math.round(u.x), { min: -8000, max: 8000, step: 10 }, (v) => upd({ x: v }))),
+    field('Y（px）', numInput(Math.round(u.y), { min: -8000, max: 8000, step: 10 }, (v) => upd({ y: v }))),
+    row(
+      button('差し替え', () => imageInput.click()),
+      button('下絵を外す', () => {
+        setUnderlay(null)
+        refresh()
+      }, 'danger'),
+    ),
+  )
+}
+
+function helpPanel(): HTMLElement {
+  return section(
+    '操作のヒント',
+    note('V 選択 / W 壁 / R 部屋 / D 開口 / T 文字 / F 床塗り / B 四角 / C 円 / L 線 / N 番号'),
+    note('Ctrl+Z 元に戻す、Ctrl+Y やり直し、Ctrl+C/X/V コピー・切り取り・貼り付け、Ctrl+D 複製、Ctrl+A 全選択、Delete 削除、矢印キーで微調整、Esc で選択ツールへ。'),
+    note('「GMのみ」にした図形は、上の「プレイヤー用」をオンにすると画面と出力から隠れます。'),
+    note('Ctrl+ホイールで拡大縮小。マップはこのブラウザに自動保存されます。'),
+  )
 }
 
 function selectedPanel(s: Shape): HTMLElement {
@@ -643,53 +910,48 @@ function selectedPanel(s: Shape): HTMLElement {
         field('高さ（px）', numInput(s.h, SIZE, (v) => updateSelected({ h: v }))),
       )
       break
+    case 'area':
+      fields.push(
+        field('模様', selectInput(AREA_NAMES, s.pattern, (v) => updateSelected({ pattern: v }))),
+        field('枠線', checkInput(s.border, (v) => updateSelected({ border: v }))),
+        field('幅（px）', numInput(s.w, SIZE, (v) => updateSelected({ w: v }))),
+        field('高さ（px）', numInput(s.h, SIZE, (v) => updateSelected({ h: v }))),
+      )
+      break
     case 'circle':
       fields.push(
         field('線', selectInput(LINE_STYLE_NAMES, s.style, (v) => updateSelected({ style: v }))),
-        field('半径（px）', numInput(s.r, { min: 5, max: 2000, step: 5 }, (v) => updateSelected({ r: v }))),
+        field('半径（px）', numInput(s.r, { min: 5, max: 4000, step: 5 }, (v) => updateSelected({ r: v }))),
       )
       break
-    case 'label': {
-      const i = document.createElement('input')
-      i.type = 'text'
-      i.id = 'label-text'
-      i.value = s.text
-      i.addEventListener('focus', begin)
-      i.addEventListener('input', () => {
-        const cur = findShape(s.id)
-        if (cur?.type !== 'label') return
-        replaceShape({ ...cur, text: i.value })
-        render()
-      })
-      i.addEventListener('blur', end)
-      i.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') i.blur()
-      })
+    case 'label':
       fields.push(
-        field('文字', i),
+        field('文字', textInput(s.text, (v) => updateSelected({ text: v }), 'label-text')),
         field('大きさ', numInput(s.size, { min: 8, max: 72, step: 1 }, (v) => updateSelected({ size: v }))),
       )
       break
-    }
+    case 'marker':
+      fields.push(
+        field('番号', textInput(s.num, (v) => updateSelected({ num: v.trim().slice(0, 4) || '?' }))),
+        field('大きさ', numInput(s.size, { min: 12, max: 80, step: 2 }, (v) => updateSelected({ size: v }))),
+      )
+      break
     case 'symbol':
       fields.push(
         field('種類', selectInput(SYMBOL_NAMES, s.kind, (v) => updateSelected({ kind: v }))),
-        field('大きさ', numInput(s.size, { min: 10, max: 200, step: 5 }, (v) => updateSelected({ size: v }))),
+        field('大きさ（px）', numInput(s.size, { min: 10, max: 400, step: 5 }, (v) => updateSelected({ size: v }))),
         field(
           '回転',
-          selectInput(ROTATIONS, String(s.rotation) as keyof typeof ROTATIONS, (v) =>
+          selectInput(ROTATIONS, String(((s.rotation % 360) + 360) % 360) as keyof typeof ROTATIONS, (v) =>
             updateSelected({ rotation: Number(v) }),
           ),
         ),
+        field('左右反転', checkInput(!!s.flip, (v) => updateSelected({ flip: v }))),
+        row(button('90° 回転', () => updateSelected({ rotation: (s.rotation + 90) % 360 }))),
       )
       break
   }
-  return section(
-    `選択中：${SHAPE_NAMES[s.type]}`,
-    ...fields,
-    row(button('複製', duplicateSelected), button('最前面', () => reorderSelected(true)), button('最背面', () => reorderSelected(false))),
-    row(button('削除', deleteSelected, 'danger')),
-  )
+  return section(`選択中：${SHAPE_NAMES[s.type]}`, ...fields, gmField([s]), ...actionRows())
 }
 
 // ───────────────────────── マウス操作 ─────────────────────────
@@ -708,43 +970,60 @@ function snap(p: Pt): Pt {
 
 svg.addEventListener('pointerdown', (e) => {
   if (e.button !== 0) return
-  const p = snap(svgPoint(e))
+  const raw = svgPoint(e)
+  const p = snap(raw)
   const target = e.target as Element
 
   if (tool === 'select') {
     const handle = target.closest('[data-handle]')
-    const s = findShape(selectedId)
-    if (handle && s) {
+    const single = selected.length === 1 ? findShape(selected[0]) : undefined
+    if (handle && single) {
       begin()
-      drag = { kind: 'handle', id: s.id, key: handle.getAttribute('data-handle')!, orig: s }
+      drag = { kind: 'handle', id: single.id, key: handle.getAttribute('data-handle')!, orig: single }
     } else {
       const node = target.closest('#layer-shapes [data-id]')
-      const hit = findShape(node?.getAttribute('data-id') ?? null)
-      selectedId = hit?.id ?? null
+      const hit = findShape(node?.getAttribute('data-id'))
+      if (hit && e.shiftKey) {
+        selected = selected.includes(hit.id) ? selected.filter((id) => id !== hit.id) : [...selected, hit.id]
+        refresh()
+        return
+      }
       if (hit) {
+        if (!selected.includes(hit.id)) selected = [hit.id]
         begin()
-        drag = { kind: 'move', id: hit.id, start: p, orig: hit }
+        drag = { kind: 'move', start: p, origs: selectedShapes() }
+      } else {
+        drag = { kind: 'marquee', start: raw, cur: raw, base: e.shiftKey ? selected : [] }
+        if (!e.shiftKey) selected = []
       }
       refresh()
     }
   } else if (tool === 'label') {
     const s: Shape = { id: newId(), type: 'label', x: p.x, y: p.y, text: '部屋名', size: defaults.labelSize }
+    selected = [s.id]
+    setToolOnly('select')
     commit(() => doc.shapes.push(s))
-    selectedId = s.id
-    setTool('select')
     const input = panel.querySelector<HTMLInputElement>('#label-text')
     input?.focus()
     input?.select()
     return
+  } else if (tool === 'marker') {
+    const s: Shape = { id: newId(), type: 'marker', x: p.x, y: p.y, num: nextMarkerNum(), size: defaults.markerSize }
+    commit(() => doc.shapes.push(s))
+    return
   } else if (tool.startsWith('sym-')) {
+    const kind = tool.slice(4) as SymbolKind
+    const def = SYMBOLS[kind]
     const s: Shape = {
       id: newId(),
       type: 'symbol',
-      kind: tool.slice(4) as SymbolKind,
+      kind,
       x: p.x,
       y: p.y,
-      size: defaults.symbolSize,
-      rotation: 0,
+      size: Math.round(def.size * defaults.symbolScale),
+      rotation: defaults.symbolRotation,
+      flip: defaults.symbolFlip,
+      ...(def.gm ? { gm: true } : {}),
     }
     commit(() => doc.shapes.push(s))
     return
@@ -766,7 +1045,9 @@ svg.addEventListener('pointermove', (e) => {
   if (!drag) return
 
   if (drag.kind === 'move') {
-    replaceShape(moveShape(drag.orig, p.x - drag.start.x, p.y - drag.start.y))
+    const dx = p.x - drag.start.x
+    const dy = p.y - drag.start.y
+    for (const o of drag.origs) replaceShape(moveShape(o, dx, dy))
     render()
   } else if (drag.kind === 'handle') {
     const o = drag.orig
@@ -777,26 +1058,48 @@ svg.addEventListener('pointermove', (e) => {
     }
     replaceShape(applyHandle(o, drag.key, q.x, q.y))
     render()
+  } else if (drag.kind === 'marquee') {
+    drag.cur = raw
+    renderOverlay()
   } else {
     draft = makeDraft(drag.start, p, e.shiftKey)
     renderOverlay()
   }
 })
 
+function shapesInRect(r: { x: number; y: number; w: number; h: number }): string[] {
+  const ids: string[] = []
+  for (const node of shapesLayer.querySelectorAll<SVGGElement>(':scope > [data-id]')) {
+    const b = node.getBBox()
+    if (b.x >= r.x && b.y >= r.y && b.x + b.width <= r.x + r.w && b.y + b.height <= r.y + r.h) {
+      ids.push(node.getAttribute('data-id')!)
+    }
+  }
+  return ids
+}
+
 function finishDrag() {
   if (!drag) return
-  if (drag.kind === 'draw') {
-    const made = draft.filter((d) => !isDegenerate(d))
+  const d = drag
+  drag = null
+  if (d.kind === 'draw') {
+    const made = draft.filter((s) => !isDegenerate(s))
     draft = []
     if (made.length) commit(() => doc.shapes.push(...made))
     else renderOverlay()
+  } else if (d.kind === 'marquee') {
+    const r = normRect({ x: d.start.x, y: d.start.y, w: d.cur.x - d.start.x, h: d.cur.y - d.start.y })
+    const hits = r.w > 2 || r.h > 2 ? shapesInRect(r) : []
+    selected = [...new Set([...d.base, ...hits])]
+    refresh()
   } else {
-    const s = findShape(drag.id)
-    if (s && isDegenerate(s)) replaceShape(drag.orig)
+    if (d.kind === 'handle') {
+      const s = findShape(d.id)
+      if (s && isDegenerate(s)) replaceShape(d.orig)
+    }
     end()
     refresh()
   }
-  drag = null
 }
 
 svg.addEventListener('pointerup', finishDrag)
@@ -819,7 +1122,7 @@ function setZoom(dir: number) {
   const i = ZOOMS.findIndex((z) => z >= prefs.zoom)
   const idx = Math.min(ZOOMS.length - 1, Math.max(0, (i < 0 ? ZOOMS.length - 1 : i) + dir))
   prefs.zoom = ZOOMS[idx]
-  persist()
+  savePrefs()
   render()
 }
 
@@ -843,23 +1146,33 @@ window.addEventListener('keydown', (e) => {
   } else if (mod && k === 'd') {
     e.preventDefault()
     duplicateSelected()
+  } else if (mod && k === 'c') {
+    copySelected()
+  } else if (mod && k === 'x') {
+    copySelected()
+    deleteSelected()
+  } else if (mod && k === 'v') {
+    e.preventDefault()
+    paste()
+  } else if (mod && k === 'a') {
+    e.preventDefault()
+    setToolOnly('select')
+    selected = sortedShapes(doc, prefs.player).map((s) => s.id)
+    refresh()
   } else if (e.key === 'Delete' || e.key === 'Backspace') {
-    if (selectedId) {
+    if (selected.length) {
       e.preventDefault()
       deleteSelected()
     }
-  } else if (e.key.startsWith('Arrow') && selectedId) {
+  } else if (e.key.startsWith('Arrow') && selected.length) {
     e.preventDefault()
     const step = e.shiftKey ? GRID : SNAP
     const d = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key]
-    const s = findShape(selectedId)
-    if (d && s) commit(() => replaceShape(moveShape(s, d[0], d[1])))
+    const sel = selectedShapes()
+    if (d) commit(() => sel.forEach((s) => replaceShape(moveShape(s, d[0], d[1]))))
   } else if (e.key === 'Escape') {
-    if (drag?.kind === 'draw') {
-      drag = null
-      draft = []
-    }
-    selectedId = null
+    drag = null
+    selected = []
     setTool('select')
   } else if (!mod && !e.altKey) {
     const t = ALL_TOOLS.find((t) => t.key === k)
@@ -867,7 +1180,7 @@ window.addEventListener('keydown', (e) => {
   }
 })
 
-// ───────────────────────── ファイル・書き出し ─────────────────────────
+// ───────────────────────── ファイル・書き出し・印刷 ─────────────────────────
 
 function download(blob: Blob, name: string) {
   const a = document.createElement('a')
@@ -879,14 +1192,17 @@ function download(blob: Blob, name: string) {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000)
 }
 
-function stamp() {
-  const d = new Date()
-  const p = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`
+function fileBase() {
+  const safe = doc.title.replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 40) || 'map'
+  return prefs.player ? `${safe}_プレイヤー用` : safe
+}
+
+function exportOptions() {
+  return { grid: prefs.exportGrid, player: prefs.player }
 }
 
 function exportPng() {
-  const { svg: text, w, h } = buildExportSvg(doc, prefs.exportGrid)
+  const { svg: text, w, h } = buildExportSvg(doc, exportOptions())
   const scale = 2
   const img = new Image()
   img.onload = () => {
@@ -897,14 +1213,44 @@ function exportPng() {
     ctx.fillStyle = '#fff'
     ctx.fillRect(0, 0, canvas.width, canvas.height)
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
-    canvas.toBlob((b) => b && download(b, `map-${stamp()}.png`), 'image/png')
+    canvas.toBlob((b) => b && download(b, `${fileBase()}.png`), 'image/png')
   }
   img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(text)
 }
 
 function exportSvg() {
-  const { svg: text } = buildExportSvg(doc, prefs.exportGrid)
-  download(new Blob([text], { type: 'image/svg+xml' }), `map-${stamp()}.svg`)
+  const { svg: text } = buildExportSvg(doc, exportOptions())
+  download(new Blob([text], { type: 'image/svg+xml' }), `${fileBase()}.svg`)
+}
+
+function printMap() {
+  const { svg: text, w, h } = buildExportSvg(doc, exportOptions())
+  const landscape = w >= h
+  const frame = document.createElement('iframe')
+  frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0'
+  document.body.append(frame)
+  const d = frame.contentDocument!
+  d.open()
+  d.write(`<!doctype html><html><head><meta charset="utf-8"><title>${doc.title.replace(/</g, '&lt;')}</title>
+<style>
+@page { size: A4 ${landscape ? 'landscape' : 'portrait'}; margin: 10mm; }
+html, body { margin: 0; height: 100%; }
+body { display: flex; align-items: center; justify-content: center; }
+svg { max-width: 100%; max-height: 100%; width: auto; height: auto; }
+</style></head><body>${text}</body></html>`)
+  d.close()
+  const svgEl = d.querySelector('svg')
+  if (svgEl) {
+    svgEl.removeAttribute('width')
+    svgEl.removeAttribute('height')
+    svgEl.style.width = landscape ? '100%' : 'auto'
+    svgEl.style.height = landscape ? 'auto' : '100%'
+  }
+  setTimeout(() => {
+    frame.contentWindow?.focus()
+    frame.contentWindow?.print()
+    setTimeout(() => frame.remove(), 1000)
+  }, 100)
 }
 
 fileInput.addEventListener('change', async () => {
@@ -914,30 +1260,60 @@ fileInput.addEventListener('change', async () => {
   try {
     const next = validateDoc(JSON.parse(await f.text()))
     if (!next) throw new Error('形式が違います')
-    selectedId = null
-    commit(() => (doc = next))
+    if (next.title === '無題のマップ') next.title = f.name.replace(/\.json$/i, '')
+    addMap(next)
   } catch {
     alert('マップファイルを読み込めませんでした。このアプリで保存した .json ファイルを選んでください。')
   }
 })
 
+imageInput.addEventListener('change', () => {
+  const f = imageInput.files?.[0]
+  imageInput.value = ''
+  if (!f) return
+  const url = URL.createObjectURL(f)
+  const img = new Image()
+  img.onload = () => {
+    URL.revokeObjectURL(url)
+    // 保存容量を抑えるため長辺 1600px の JPEG に縮小する
+    const k = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight))
+    const c = document.createElement('canvas')
+    c.width = Math.round(img.naturalWidth * k)
+    c.height = Math.round(img.naturalHeight * k)
+    const ctx = c.getContext('2d')!
+    ctx.fillStyle = '#fff'
+    ctx.fillRect(0, 0, c.width, c.height)
+    ctx.drawImage(img, 0, 0, c.width, c.height)
+    const mapW = doc.cols * GRID
+    const mapH = doc.rows * GRID
+    const fit = Math.min(mapW / c.width, mapH / c.height)
+    setUnderlay({
+      data: c.toDataURL('image/jpeg', 0.85),
+      x: 0,
+      y: 0,
+      w: Math.round(c.width * fit),
+      h: Math.round(c.height * fit),
+      opacity: 0.4,
+      visible: true,
+    })
+    refresh()
+  }
+  img.onerror = () => {
+    URL.revokeObjectURL(url)
+    alert('画像を読み込めませんでした。')
+  }
+  img.src = url
+})
+
 const actions: Record<string, () => void> = {
-  new: () => {
-    if (doc.shapes.length && !confirm('今のマップを消して新しく始めますか？（「元に戻す」で戻せます）')) return
-    selectedId = null
-    commit(() => (doc = emptyDoc(doc.cols, doc.rows)))
-  },
-  sample: () => {
-    if (doc.shapes.length && !confirm('サンプルを読み込みますか？（「元に戻す」で今のマップに戻せます）')) return
-    selectedId = null
-    commit(() => (doc = sampleDoc()))
-  },
+  'new-map': () => addMap(emptyDoc(`マップ ${listMaps().length + 1}`, doc.cols, doc.rows)),
   open: () => fileInput.click(),
-  save: () => download(new Blob([JSON.stringify(doc, null, 2)], { type: 'application/json' }), `map-${stamp()}.json`),
+  save: () => download(new Blob([JSON.stringify(doc, null, 2)], { type: 'application/json' }), `${fileBase()}.json`),
   undo,
   redo,
   png: exportPng,
   svg: exportSvg,
+  print: printMap,
   'zoom-in': () => setZoom(1),
   'zoom-out': () => setZoom(-1),
 }
@@ -947,11 +1323,34 @@ app.addEventListener('click', (e) => {
   if (b) actions[b.dataset.act!]?.()
 })
 
+mapSelect.addEventListener('change', () => switchMap(mapSelect.value))
+
 exportGrid.checked = prefs.exportGrid
 exportGrid.addEventListener('change', () => {
   prefs.exportGrid = exportGrid.checked
-  persist()
+  savePrefs()
 })
 
+playerView.checked = prefs.player
+playerView.addEventListener('change', () => {
+  prefs.player = playerView.checked
+  savePrefs()
+  selected = selected.filter((id) => !(prefs.player && findShape(id)?.gm))
+  refresh()
+})
+
+// 別のタブでマップ一覧が変わったときに追従
+window.addEventListener('storage', (e) => {
+  if (e.key?.endsWith(':maps')) renderMapSelect()
+  if (e.key === `trpg-map-maker:map:${mapId}` && !pending && !drag) {
+    const next = loadMap(mapId)
+    if (next) {
+      doc = next
+      refresh()
+    }
+  }
+})
+
+renderMapSelect()
 updateHistoryButtons()
 refresh()

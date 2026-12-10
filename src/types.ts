@@ -3,8 +3,43 @@ export const SNAP = 10 // 吸着の間隔（半マス）
 
 export type LineStyle = 'solid' | 'dashed'
 export type OpeningStyle = 'gap' | 'dashed' | 'double'
-export type SymbolKind = 'warning' | 'crosswalk' | 'valve' | 'breakline'
 export type Fill = 'white' | 'gray'
+export type AreaPattern = 'gray' | 'dark' | 'hatch' | 'cross' | 'dots'
+
+export const SYMBOL_KINDS = [
+  // 建具
+  'door',
+  'doubledoor',
+  'slidingdoor',
+  'foldingdoor',
+  'window',
+  'fixwindow',
+  // 設備・家具
+  'stairs',
+  'pillar',
+  'elevator',
+  'toilet',
+  'sink',
+  'bathtub',
+  'bed',
+  'table',
+  // TRPG
+  'chest',
+  'trap',
+  'secretdoor',
+  'warning',
+  // 屋外・設備記号
+  'crosswalk',
+  'valve',
+  'breakline',
+] as const
+export type SymbolKind = (typeof SYMBOL_KINDS)[number]
+
+interface Base {
+  id: string
+  /** true のときプレイヤー用表示・出力では隠す */
+  gm?: boolean
+}
 
 export interface Seg {
   x1: number
@@ -13,26 +48,22 @@ export interface Seg {
   y2: number
 }
 
-export interface Wall extends Seg {
-  id: string
+export interface Wall extends Base, Seg {
   type: 'wall'
 }
 
-export interface Opening extends Seg {
-  id: string
+export interface Opening extends Base, Seg {
   type: 'opening'
   style: OpeningStyle
 }
 
-export interface Line extends Seg {
-  id: string
+export interface Line extends Base, Seg {
   type: 'line'
   style: LineStyle
   width: number
 }
 
-export interface Rect {
-  id: string
+export interface Rect extends Base {
   type: 'rect'
   x: number
   y: number
@@ -42,8 +73,17 @@ export interface Rect {
   rounded: boolean
 }
 
-export interface Circle {
-  id: string
+export interface Area extends Base {
+  type: 'area'
+  x: number
+  y: number
+  w: number
+  h: number
+  pattern: AreaPattern
+  border: boolean
+}
+
+export interface Circle extends Base {
   type: 'circle'
   cx: number
   cy: number
@@ -51,8 +91,7 @@ export interface Circle {
   style: LineStyle
 }
 
-export interface Label {
-  id: string
+export interface Label extends Base {
   type: 'label'
   x: number
   y: number
@@ -60,22 +99,40 @@ export interface Label {
   size: number
 }
 
-export interface Sym {
-  id: string
+export interface Marker extends Base {
+  type: 'marker'
+  x: number
+  y: number
+  num: string
+  size: number
+}
+
+export interface Sym extends Base {
   type: 'symbol'
   kind: SymbolKind
   x: number
   y: number
   size: number
   rotation: number
+  flip?: boolean
 }
 
-export type Shape = Wall | Opening | Line | Rect | Circle | Label | Sym
+export type Shape = Wall | Opening | Line | Rect | Area | Circle | Label | Marker | Sym
+
+export interface MapScale {
+  /** 1マスあたりの長さ */
+  value: number
+  unit: string
+  show: boolean
+}
 
 export interface MapDoc {
   version: 1
+  title: string
   cols: number
   rows: number
+  scale: MapScale
+  compass: boolean
   shapes: Shape[]
 }
 
@@ -84,16 +141,11 @@ export const SHAPE_NAMES: Record<Shape['type'], string> = {
   opening: '開口',
   line: '線',
   rect: '四角',
+  area: '床塗り',
   circle: '円',
   label: '文字',
+  marker: '番号',
   symbol: '記号',
-}
-
-export const SYMBOL_NAMES: Record<SymbolKind, string> = {
-  warning: '警告',
-  crosswalk: '横断歩道',
-  valve: 'バルブ',
-  breakline: '引込線',
 }
 
 export const OPENING_NAMES: Record<OpeningStyle, string> = {
@@ -107,6 +159,18 @@ export const LINE_STYLE_NAMES: Record<LineStyle, string> = {
   dashed: '点線',
 }
 
+export const AREA_NAMES: Record<AreaPattern, string> = {
+  gray: 'グレー',
+  dark: '濃いグレー',
+  hatch: '斜線',
+  cross: '格子',
+  dots: '点々',
+}
+
 export function newId(): string {
   return Math.random().toString(36).slice(2, 10)
+}
+
+export function defaultScale(): MapScale {
+  return { value: 1, unit: 'm', show: false }
 }

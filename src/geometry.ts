@@ -9,7 +9,9 @@ export function moveShape(s: Shape, dx: number, dy: number): Shape {
     case 'line':
       return { ...s, x1: s.x1 + dx, y1: s.y1 + dy, x2: s.x2 + dx, y2: s.y2 + dy }
     case 'rect':
+    case 'area':
     case 'label':
+    case 'marker':
     case 'symbol':
       return { ...s, x: s.x + dx, y: s.y + dy }
     case 'circle':
@@ -27,6 +29,7 @@ export function handlesOf(s: Shape): Handle[] {
         { key: 'p2', x: s.x2, y: s.y2 },
       ]
     case 'rect':
+    case 'area':
       return [
         { key: 'tl', x: s.x, y: s.y },
         { key: 'br', x: s.x + s.w, y: s.y + s.h },
@@ -44,7 +47,8 @@ export function applyHandle(s: Shape, key: string, x: number, y: number): Shape 
     case 'opening':
     case 'line':
       return key === 'p1' ? { ...s, x1: x, y1: y } : { ...s, x2: x, y2: y }
-    case 'rect': {
+    case 'rect':
+    case 'area': {
       const x2 = s.x + s.w
       const y2 = s.y + s.h
       if (key === 'tl') return normRect({ ...s, x, y, w: x2 - x, h: y2 - y })
@@ -70,6 +74,7 @@ export function isDegenerate(s: Shape): boolean {
     case 'line':
       return s.x1 === s.x2 && s.y1 === s.y2
     case 'rect':
+    case 'area':
       return s.w === 0 || s.h === 0
     case 'circle':
       return s.r < 5

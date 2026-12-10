@@ -80,3 +80,12 @@ button.danger { color: #c62828; border-color: #e0a0a0; }
 .zoom { display: flex; align-items: center; gap: 6px; }
 .zoom button { padding: 0 8px; }
 #zoom-label { min-width: 40px; text-align: center; }
+
+/* GMのみの図形（編集画面では半透明で表示） */
+#layer-shapes .gm { opacity: .45; }
+
+#map-select {
+  font: inherit; font-size: 13px; max-width: 180px; padding: 4px 6px;
+  background: #333; color: #eee; border: 1px solid #555; border-radius: 4px;
+}
+.field input[type='range'] { width: 110px; }

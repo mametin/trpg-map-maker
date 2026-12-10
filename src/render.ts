@@ -1,43 +1,50 @@
 import { GRID } from './types'
 import type { MapDoc, Shape, Sym } from './types'
+import { SVG_NS, el } from './svg'
+import { SYMBOLS } from './symbols'
 
-export const SVG_NS = 'http://www.w3.org/2000/svg'
+export { el, SVG_NS }
 export const INK = '#111'
+export const PAPER = '#fff'
 export const GRAY = '#d6d6d6'
 export const FONT = "system-ui, 'Hiragino Sans', 'Noto Sans JP', 'Yu Gothic', sans-serif"
-
-export function el<K extends keyof SVGElementTagNameMap>(
-  tag: K,
-  attrs: Record<string, string | number> = {},
-  ...children: SVGElement[]
-): SVGElementTagNameMap[K] {
-  const node = document.createElementNS(SVG_NS, tag)
-  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v))
-  node.append(...children)
-  return node
-}
 
 /** クリック判定用の透明な太線 */
 function hitLine(x1: number, y1: number, x2: number, y2: number) {
   return el('line', { x1, y1, x2, y2, stroke: 'transparent', 'stroke-width': 12, 'stroke-linecap': 'round' })
 }
 
-/** 描画順：下から 部品 → 壁 → 開口 → 文字 */
+/** 描画順：下から 床塗り → 部品 → 壁 → 開口・建具 → 文字 → 番号 */
 export function layerOf(s: Shape): number {
   switch (s.type) {
+    case 'area':
+      return -1
     case 'wall':
       return 1
     case 'opening':
       return 2
+    case 'symbol':
+      return SYMBOLS[s.kind].inWall ? 2 : 0
     case 'label':
       return 3
+    case 'marker':
+      return 4
     default:
       return 0
   }
 }
 
+const AREA_FILL = {
+  gray: '#e6e6e6',
+  dark: '#9a9a9a',
+  hatch: 'url(#pat-hatch)',
+  cross: 'url(#pat-cross)',
+  dots: 'url(#pat-dots)',
+}
+
 export function renderShape(s: Shape): SVGGElement {
   const g = el('g', { 'data-id': s.id })
+  if (s.gm) g.setAttribute('class', 'gm')
   switch (s.type) {
     case 'wall':
       g.append(
@@ -46,7 +53,7 @@ export function renderShape(s: Shape): SVGGElement {
       )
       break
     case 'opening': {
-      g.append(el('line', { x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2, stroke: '#fff', 'stroke-width': 8 }))
+      g.append(el('line', { x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2, stroke: PAPER, 'stroke-width': 8 }))
       if (s.style === 'dashed') {
         g.append(
           el('line', { x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2, stroke: INK, 'stroke-width': 1.5, 'stroke-dasharray': '4 3' }),
@@ -93,9 +100,22 @@ export function renderShape(s: Shape): SVGGElement {
           width: s.w,
           height: s.h,
           rx: s.rounded ? Math.min(8, s.w / 4, s.h / 4) : 0,
-          fill: s.fill === 'gray' ? GRAY : '#fff',
+          fill: s.fill === 'gray' ? GRAY : PAPER,
           stroke: INK,
           'stroke-width': 1.2,
+        }),
+      )
+      break
+    case 'area':
+      g.append(
+        el('rect', {
+          x: s.x,
+          y: s.y,
+          width: s.w,
+          height: s.h,
+          fill: AREA_FILL[s.pattern],
+          stroke: s.border ? INK : 'none',
+          'stroke-width': 1,
         }),
       )
       break
@@ -126,6 +146,21 @@ export function renderShape(s: Shape): SVGGElement {
       g.append(t)
       break
     }
+    case 'marker': {
+      const r = s.size / 2
+      const t = el('text', {
+        x: s.x,
+        y: s.y + s.size * 0.18,
+        'font-size': s.size * (s.num.length > 2 ? 0.42 : 0.55),
+        'font-family': FONT,
+        'font-weight': 700,
+        'text-anchor': 'middle',
+        fill: PAPER,
+      })
+      t.textContent = s.num
+      g.append(el('circle', { cx: s.x, cy: s.y, r, fill: INK, stroke: PAPER, 'stroke-width': 1.5 }), t)
+      break
+    }
     case 'symbol':
       g.append(renderSymbol(s))
       break
@@ -134,49 +169,20 @@ export function renderShape(s: Shape): SVGGElement {
 }
 
 function renderSymbol(s: Sym): SVGGElement {
+  const def = SYMBOLS[s.kind] ?? SYMBOLS.warning
   const k = s.size / 30
-  const g = el('g', { transform: `translate(${s.x} ${s.y}) rotate(${s.rotation}) scale(${k})` })
-  const stroke = { stroke: INK, 'stroke-width': 1.5 / Math.max(k, 0.3), fill: '#fff' }
-  switch (s.kind) {
-    case 'warning': {
-      g.append(el('polygon', { points: '0,-15 16,13 -16,13', ...stroke, 'stroke-linejoin': 'round' }))
-      const t = el('text', {
-        x: 0,
-        y: 10,
-        'font-size': 14,
-        'font-family': FONT,
-        'font-weight': 700,
-        'text-anchor': 'middle',
-        fill: INK,
-      })
-      t.textContent = '!'
-      g.append(t)
-      break
-    }
-    case 'crosswalk':
-      g.append(el('rect', { x: -18, y: -14, width: 36, height: 28, ...stroke }))
-      for (const x of [-9, 0, 9]) g.append(el('line', { x1: x, y1: -14, x2: x, y2: 14, ...stroke }))
-      break
-    case 'valve':
-      g.append(
-        el('circle', { cx: 0, cy: 0, r: 8, ...stroke }),
-        el('line', { x1: -8, y1: 0, x2: 8, y2: 0, ...stroke }),
-        el('line', { x1: 0, y1: -8, x2: 0, y2: 8, ...stroke }),
-      )
-      break
-    case 'breakline':
-      g.append(
-        el('line', { x1: -9, y1: 10, x2: -1, y2: -10, ...stroke }),
-        el('line', { x1: 1, y1: 10, x2: 9, y2: -10, ...stroke }),
-      )
-      break
-  }
-  g.append(el('rect', { x: -16, y: -16, width: 32, height: 32, fill: 'transparent' }))
+  const g = el('g', {
+    transform: `translate(${s.x} ${s.y}) rotate(${s.rotation}) scale(${s.flip ? -k : k} ${k})`,
+  })
+  g.append(...def.draw({ ink: INK, paper: PAPER, px: 1 / k }))
+  const [x, y, w, h] = def.box
+  g.append(el('rect', { x, y, width: w, height: h, fill: 'transparent' }))
   return g
 }
 
-export function sortedShapes(doc: MapDoc): Shape[] {
+export function sortedShapes(doc: MapDoc, player = false): Shape[] {
   return doc.shapes
+    .filter((s) => !(player && s.gm))
     .map((s, i) => ({ s, i }))
     .sort((a, b) => layerOf(a.s) - layerOf(b.s) || a.i - b.i)
     .map((x) => x.s)
@@ -190,20 +196,104 @@ export function gridPattern(id = 'grid'): SVGPatternElement {
   )
 }
 
+/** 床塗りの模様 */
+export function fillPatterns(): SVGElement[] {
+  const stroke = { stroke: '#555', 'stroke-width': 0.8 }
+  return [
+    el(
+      'pattern',
+      { id: 'pat-hatch', width: 6, height: 6, patternUnits: 'userSpaceOnUse', patternTransform: 'rotate(45)' },
+      el('line', { x1: 0, y1: 0, x2: 0, y2: 6, ...stroke }),
+    ),
+    el(
+      'pattern',
+      { id: 'pat-cross', width: 6, height: 6, patternUnits: 'userSpaceOnUse', patternTransform: 'rotate(45)' },
+      el('line', { x1: 0, y1: 0, x2: 0, y2: 6, ...stroke }),
+      el('line', { x1: 0, y1: 0, x2: 6, y2: 0, ...stroke }),
+    ),
+    el(
+      'pattern',
+      { id: 'pat-dots', width: 5, height: 5, patternUnits: 'userSpaceOnUse' },
+      el('circle', { cx: 2.5, cy: 2.5, r: 0.9, fill: '#555' }),
+    ),
+  ]
+}
+
+function fmt(n: number) {
+  return String(Math.round(n * 100) / 100)
+}
+
+/** 縮尺バーと方位記号 */
+export function renderDecor(doc: MapDoc): SVGGElement {
+  const w = doc.cols * GRID
+  const h = doc.rows * GRID
+  const g = el('g', { 'pointer-events': 'none' })
+  if (doc.scale.show) {
+    const cells = doc.cols >= 15 ? 5 : 2
+    const len = cells * GRID
+    const x0 = w - len - 14
+    const y0 = h - 14
+    const label = (x: number, text: string) => {
+      const t = el('text', {
+        x,
+        y: y0 - 7,
+        'font-size': 10,
+        'font-family': FONT,
+        'text-anchor': 'middle',
+        fill: INK,
+      })
+      t.textContent = text
+      return t
+    }
+    g.append(
+      el('rect', { x: x0 - 10, y: y0 - 20, width: len + 22, height: 28, fill: PAPER, opacity: 0.85 }),
+      el('rect', { x: x0, y: y0 - 2, width: len / 2, height: 4, fill: INK }),
+      el('rect', { x: x0 + len / 2, y: y0 - 2, width: len / 2, height: 4, fill: PAPER, stroke: INK, 'stroke-width': 1 }),
+      label(x0, '0'),
+      label(x0 + len, `${fmt(doc.scale.value * cells)}${doc.scale.unit}`),
+    )
+  }
+  if (doc.compass) {
+    const cx = w - 26
+    const cy = 30
+    const n = el('text', {
+      x: cx,
+      y: cy - 12,
+      'font-size': 11,
+      'font-weight': 700,
+      'font-family': FONT,
+      'text-anchor': 'middle',
+      fill: INK,
+    })
+    n.textContent = 'N'
+    g.append(
+      el('circle', { cx, cy: cy + 4, r: 12, fill: PAPER, stroke: INK, 'stroke-width': 1 }),
+      el('polygon', { points: `${cx},${cy - 8} ${cx + 5},${cy + 12} ${cx},${cy + 8} ${cx - 5},${cy + 12}`, fill: INK }),
+      n,
+    )
+  }
+  return g
+}
+
+export interface ExportOptions {
+  grid: boolean
+  player: boolean
+}
+
 /** 書き出し用の SVG 文字列を作る */
-export function buildExportSvg(doc: MapDoc, withGrid: boolean): { svg: string; w: number; h: number } {
+export function buildExportSvg(doc: MapDoc, opt: ExportOptions): { svg: string; w: number; h: number } {
   const w = doc.cols * GRID
   const h = doc.rows * GRID
   const svg = el('svg', { xmlns: SVG_NS, viewBox: `0 0 ${w} ${h}`, width: w, height: h })
-  svg.append(el('rect', { x: 0, y: 0, width: w, height: h, fill: '#fff' }))
-  if (withGrid) {
-    svg.append(el('defs', {}, gridPattern('export-grid')))
-    svg.append(el('rect', { x: 0, y: 0, width: w, height: h, fill: 'url(#export-grid)' }))
-  }
-  for (const s of sortedShapes(doc)) {
+  svg.append(el('defs', {}, gridPattern('export-grid'), ...fillPatterns()))
+  svg.append(el('rect', { x: 0, y: 0, width: w, height: h, fill: PAPER }))
+  if (opt.grid) svg.append(el('rect', { x: 0, y: 0, width: w, height: h, fill: 'url(#export-grid)' }))
+  for (const s of sortedShapes(doc, opt.player)) {
     const g = renderShape(s)
     g.removeAttribute('data-id')
+    g.removeAttribute('class')
     svg.append(g)
   }
+  svg.append(renderDecor(doc))
   return { svg: new XMLSerializer().serializeToString(svg), w, h }
 }

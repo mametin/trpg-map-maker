@@ -1,4 +1,4 @@
-import { newId } from './types'
+import { defaultScale, newId } from './types'
 import type { MapDoc, Shape } from './types'
 
 type NoId<T> = T extends Shape ? Omit<T, 'id'> : never
@@ -69,8 +69,11 @@ export function sampleDoc(): MapDoc {
   ]
   return {
     version: 1,
+    title: '施設サンプル',
     cols: 40,
     rows: 28,
+    scale: defaultScale(),
+    compass: false,
     shapes: shapes.map((s) => ({ ...s, id: newId() }) as Shape),
   }
 }
