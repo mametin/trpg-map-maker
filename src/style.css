@@ -1,0 +1,35 @@
+:root {
+  font-family: system-ui, 'Hiragino Sans', 'Noto Sans JP', sans-serif;
+  color: #222;
+  background: #e9e9ec;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+#app { display: flex; flex-direction: column; height: 100vh; }
+
+.topbar {
+  display: flex; align-items: baseline; gap: 12px;
+  padding: 8px 16px; background: #222; color: #fff;
+}
+.topbar h1 { margin: 0; font-size: 16px; }
+.version { font-size: 12px; opacity: .7; }
+
+.body { flex: 1; display: flex; min-height: 0; }
+.toolbar {
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 10px; background: #f7f7f8; border-right: 1px solid #ccc;
+}
+.toolbar button {
+  width: 64px; padding: 8px 0; font-size: 13px;
+  border: 1px solid #999; background: #fff; border-radius: 4px; cursor: pointer;
+}
+.toolbar button:disabled { color: #aaa; border-color: #ddd; cursor: not-allowed; }
+
+.stage { flex: 1; overflow: auto; padding: 24px; }
+#canvas { display: block; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.2); max-width: none; }
+.grid-line { fill: none; stroke: #e2e2e2; stroke-width: 1; }
+.cursor { fill: #1e6fd9; pointer-events: none; }
+
+.statusbar {
+  padding: 4px 16px; font-size: 12px; background: #f7f7f8; border-top: 1px solid #ccc;
+}
