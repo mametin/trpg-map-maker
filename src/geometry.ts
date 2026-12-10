@@ -1,0 +1,84 @@
+import type { Shape } from './types'
+
+export type Handle = { key: string; x: number; y: number }
+
+export function moveShape(s: Shape, dx: number, dy: number): Shape {
+  switch (s.type) {
+    case 'wall':
+    case 'opening':
+    case 'line':
+      return { ...s, x1: s.x1 + dx, y1: s.y1 + dy, x2: s.x2 + dx, y2: s.y2 + dy }
+    case 'rect':
+    case 'label':
+    case 'symbol':
+      return { ...s, x: s.x + dx, y: s.y + dy }
+    case 'circle':
+      return { ...s, cx: s.cx + dx, cy: s.cy + dy }
+  }
+}
+
+export function handlesOf(s: Shape): Handle[] {
+  switch (s.type) {
+    case 'wall':
+    case 'opening':
+    case 'line':
+      return [
+        { key: 'p1', x: s.x1, y: s.y1 },
+        { key: 'p2', x: s.x2, y: s.y2 },
+      ]
+    case 'rect':
+      return [
+        { key: 'tl', x: s.x, y: s.y },
+        { key: 'br', x: s.x + s.w, y: s.y + s.h },
+      ]
+    case 'circle':
+      return [{ key: 'r', x: s.cx + s.r, y: s.cy }]
+    default:
+      return []
+  }
+}
+
+export function applyHandle(s: Shape, key: string, x: number, y: number): Shape {
+  switch (s.type) {
+    case 'wall':
+    case 'opening':
+    case 'line':
+      return key === 'p1' ? { ...s, x1: x, y1: y } : { ...s, x2: x, y2: y }
+    case 'rect': {
+      const x2 = s.x + s.w
+      const y2 = s.y + s.h
+      if (key === 'tl') return normRect({ ...s, x, y, w: x2 - x, h: y2 - y })
+      return normRect({ ...s, w: x - s.x, h: y - s.y })
+    }
+    case 'circle':
+      return { ...s, r: Math.max(5, Math.round(Math.hypot(x - s.cx, y - s.cy))) }
+    default:
+      return s
+  }
+}
+
+export function normRect<T extends { x: number; y: number; w: number; h: number }>(r: T): T {
+  const x = Math.min(r.x, r.x + r.w)
+  const y = Math.min(r.y, r.y + r.h)
+  return { ...r, x, y, w: Math.abs(r.w), h: Math.abs(r.h) }
+}
+
+export function isDegenerate(s: Shape): boolean {
+  switch (s.type) {
+    case 'wall':
+    case 'opening':
+    case 'line':
+      return s.x1 === s.x2 && s.y1 === s.y2
+    case 'rect':
+      return s.w === 0 || s.h === 0
+    case 'circle':
+      return s.r < 5
+    default:
+      return false
+  }
+}
+
+/** 水平・垂直に揃える（Shift を押していないとき） */
+export function constrainOrtho(x1: number, y1: number, x2: number, y2: number) {
+  return Math.abs(x2 - x1) >= Math.abs(y2 - y1) ? { x: x2, y: y1 } : { x: x1, y: y2 }
+}
