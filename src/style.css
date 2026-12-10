@@ -34,13 +34,20 @@ button.danger { color: #c62828; border-color: #e0a0a0; }
 .body { flex: 1; display: flex; min-height: 0; }
 
 .toolbar {
-  display: flex; flex-direction: column; gap: 4px; width: 92px; flex-shrink: 0;
+  display: flex; flex-direction: column; gap: 4px; width: 124px; flex-shrink: 0;
   padding: 8px; background: #f7f7f8; border-right: 1px solid #ccc; overflow-y: auto;
 }
 .tool-group { font-size: 11px; color: #777; margin: 8px 0 0; }
 .tool-group:first-child { margin-top: 0; }
-.toolbar button { width: 100%; padding: 7px 0; }
-.toolbar button.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+.tool-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+.toolbar button {
+  --btn-bg: #fff;
+  display: flex; flex-direction: column; align-items: center; gap: 2px;
+  width: 100%; padding: 6px 0 4px; color: #222;
+}
+.toolbar .icon { display: block; }
+.toolbar .cap { font-size: 10px; line-height: 1.2; white-space: nowrap; }
+.toolbar button.active { --btn-bg: var(--accent); background: var(--accent); border-color: var(--accent); color: #fff; }
 
 .stage { flex: 1; overflow: auto; padding: 24px; }
 #canvas { display: block; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.2); touch-action: none; user-select: none; }

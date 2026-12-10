@@ -12,6 +12,7 @@ import type { Fill, LineStyle, MapDoc, OpeningStyle, Shape, SymbolKind } from '.
 import { applyHandle, constrainOrtho, handlesOf, isDegenerate, moveShape, normRect } from './geometry'
 import { buildExportSvg, el, gridPattern, renderShape, sortedShapes } from './render'
 import { sampleDoc } from './sample'
+import { toolIcon } from './icons'
 
 // ───────────────────────── ツール定義 ─────────────────────────
 
@@ -352,15 +353,19 @@ for (const group of TOOL_GROUPS) {
   const h = document.createElement('div')
   h.className = 'tool-group'
   h.textContent = group.title
-  toolbar.append(h)
+  const grid = document.createElement('div')
+  grid.className = 'tool-grid'
   for (const t of group.tools) {
     const b = document.createElement('button')
     b.dataset.tool = t.id
-    b.textContent = t.label
+    b.innerHTML = `${toolIcon(t.id)}<span class="cap"></span>`
+    b.querySelector('.cap')!.textContent = t.label
     b.title = t.key ? `${t.label}（${t.key.toUpperCase()}）` : t.label
+    b.setAttribute('aria-label', t.label)
     b.addEventListener('click', () => setTool(t.id))
-    toolbar.append(b)
+    grid.append(b)
   }
+  toolbar.append(h, grid)
 }
 
 function setTool(id: ToolId) {
