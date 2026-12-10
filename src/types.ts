@@ -27,7 +27,19 @@ export const SYMBOL_KINDS = [
   'chest',
   'trap',
   'secretdoor',
+  'lockeddoor',
+  'ladder',
+  'pit',
+  'rubble',
+  'altar',
+  'statue',
+  'barrel',
+  'crate',
   'warning',
+  // コマ
+  'token-pc',
+  'token-npc',
+  'token-enemy',
   // 屋外・設備記号
   'crosswalk',
   'valve',
@@ -105,6 +117,20 @@ export interface Marker extends Base {
   y: number
   num: string
   size: number
+  /** 注記の見出し（例：倉庫） */
+  title?: string
+  /** 注記の本文（部屋の説明・出来事） */
+  note?: string
+}
+
+/** 霧（未探索エリア）。プレイヤー用表示・出力でだけ黒く塗りつぶす */
+export interface Fog extends Base {
+  type: 'fog'
+  x: number
+  y: number
+  w: number
+  h: number
+  revealed: boolean
 }
 
 export interface Sym extends Base {
@@ -117,7 +143,7 @@ export interface Sym extends Base {
   flip?: boolean
 }
 
-export type Shape = Wall | Opening | Line | Rect | Area | Circle | Label | Marker | Sym
+export type Shape = Wall | Opening | Line | Rect | Area | Circle | Label | Marker | Sym | Fog
 
 export interface MapScale {
   /** 1マスあたりの長さ */
@@ -146,6 +172,7 @@ export const SHAPE_NAMES: Record<Shape['type'], string> = {
   label: '文字',
   marker: '番号',
   symbol: '記号',
+  fog: '霧',
 }
 
 export const OPENING_NAMES: Record<OpeningStyle, string> = {

@@ -29,6 +29,8 @@ export function layerOf(s: Shape): number {
       return 3
     case 'marker':
       return 4
+    case 'fog':
+      return 10
     default:
       return 0
   }
@@ -42,7 +44,7 @@ const AREA_FILL = {
   dots: 'url(#pat-dots)',
 }
 
-export function renderShape(s: Shape): SVGGElement {
+export function renderShape(s: Shape, player = false): SVGGElement {
   const g = el('g', { 'data-id': s.id })
   if (s.gm) g.setAttribute('class', 'gm')
   switch (s.type) {
@@ -164,6 +166,46 @@ export function renderShape(s: Shape): SVGGElement {
     case 'symbol':
       g.append(renderSymbol(s))
       break
+    case 'fog':
+      if (player) {
+        g.append(el('rect', { x: s.x, y: s.y, width: s.w, height: s.h, fill: '#1a1a1a' }))
+      } else {
+        // GM 画面では下が見えるように薄く表示し、枠線でつかめるようにする
+        g.append(
+          el('rect', {
+            x: s.x,
+            y: s.y,
+            width: s.w,
+            height: s.h,
+            fill: s.revealed ? 'none' : 'rgba(20,20,40,.18)',
+            stroke: '#555',
+            'stroke-width': 1.5,
+            'stroke-dasharray': '6 4',
+            'pointer-events': 'none',
+          }),
+          el('rect', {
+            x: s.x,
+            y: s.y,
+            width: s.w,
+            height: s.h,
+            fill: 'none',
+            stroke: 'transparent',
+            'stroke-width': 12,
+            'pointer-events': 'stroke',
+          }),
+        )
+        const t = el('text', {
+          x: s.x + 6,
+          y: s.y + 16,
+          'font-size': 11,
+          'font-family': FONT,
+          fill: '#555',
+          'pointer-events': 'none',
+        })
+        t.textContent = s.revealed ? '霧（晴れ）' : '霧'
+        g.append(t)
+      }
+      break
   }
   return g
 }
@@ -182,7 +224,7 @@ function renderSymbol(s: Sym): SVGGElement {
 
 export function sortedShapes(doc: MapDoc, player = false): Shape[] {
   return doc.shapes
-    .filter((s) => !(player && s.gm))
+    .filter((s) => !(player && (s.gm || (s.type === 'fog' && s.revealed))))
     .map((s, i) => ({ s, i }))
     .sort((a, b) => layerOf(a.s) - layerOf(b.s) || a.i - b.i)
     .map((x) => x.s)
@@ -289,7 +331,8 @@ export function buildExportSvg(doc: MapDoc, opt: ExportOptions): { svg: string; 
   svg.append(el('rect', { x: 0, y: 0, width: w, height: h, fill: PAPER }))
   if (opt.grid) svg.append(el('rect', { x: 0, y: 0, width: w, height: h, fill: 'url(#export-grid)' }))
   for (const s of sortedShapes(doc, opt.player)) {
-    const g = renderShape(s)
+    if (s.type === 'fog' && !opt.player) continue
+    const g = renderShape(s, opt.player)
     g.removeAttribute('data-id')
     g.removeAttribute('class')
     svg.append(g)

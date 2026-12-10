@@ -36,6 +36,33 @@ const erase = (c: DrawCtx) =>
 
 const jambs = (c: DrawCtx) => [line(c, -15, -4 * c.px, -15, 4 * c.px, 1.2), line(c, 15, -4 * c.px, 15, 4 * c.px, 1.2)]
 
+
+const text = (c: DrawCtx, x: number, y: number, size: number, str: string, fill = c.ink) => {
+  const t = el('text', {
+    x,
+    y,
+    'font-size': size,
+    'font-weight': 700,
+    'font-family': 'sans-serif',
+    'text-anchor': 'middle',
+    fill,
+  })
+  t.textContent = str
+  return t
+}
+
+const doorLeaf = (c: DrawCtx) => [
+  erase(c),
+  ...jambs(c),
+  line(c, -15, 0, -15, -30, 1.8),
+  el('path', { d: 'M -15 -30 A 30 30 0 0 1 15 0', fill: 'none', stroke: c.ink, 'stroke-width': 1 * c.px }),
+]
+
+const token = (c: DrawCtx, fill: string, label: string, labelFill: string, size: number) => [
+  el('circle', { cx: 0, cy: 0, r: 12, fill, stroke: c.ink, 'stroke-width': 2 * c.px }),
+  text(c, 0, size * 0.36, size, label, labelFill),
+]
+
 export const SYMBOLS: Record<SymbolKind, SymbolDef> = {
   door: {
     name: '開き戸',
@@ -43,12 +70,7 @@ export const SYMBOLS: Record<SymbolKind, SymbolDef> = {
     inWall: true,
     size: 40,
     box: [-17, -32, 34, 36],
-    draw: (c) => [
-      erase(c),
-      ...jambs(c),
-      line(c, -15, 0, -15, -30, 1.8),
-      el('path', { d: 'M -15 -30 A 30 30 0 0 1 15 0', fill: 'none', stroke: c.ink, 'stroke-width': 1 * c.px }),
-    ],
+    draw: (c) => doorLeaf(c),
   },
   doubledoor: {
     name: '両開き戸',
@@ -264,6 +286,128 @@ export const SYMBOLS: Record<SymbolKind, SymbolDef> = {
       t.textContent = 'S'
       return [line(c, -15, 0, 15, 0, 1, { 'stroke-dasharray': `${3 * c.px} ${2 * c.px}`, stroke: c.paper }), t]
     },
+  },
+  lockeddoor: {
+    name: '施錠扉',
+    group: 'TRPG',
+    inWall: true,
+    size: 40,
+    box: [-17, -32, 34, 46],
+    draw: (c) => [
+      ...doorLeaf(c),
+      el('path', { d: 'M -3 7 V 4 A 3 3 0 0 1 3 4 V 7', fill: 'none', stroke: c.ink, 'stroke-width': 1.5 * c.px }),
+      el('rect', { x: -4.5, y: 7, width: 9, height: 7, rx: 1, fill: c.ink }),
+    ],
+  },
+  ladder: {
+    name: '梯子',
+    group: 'TRPG',
+    inWall: false,
+    size: 40,
+    box: [-9, -16, 18, 32],
+    draw: (c) => [
+      line(c, -6, -15, -6, 15, 1.8),
+      line(c, 6, -15, 6, 15, 1.8),
+      ...[-10, -5, 0, 5, 10].map((y) => line(c, -6, y, 6, y, 1.2)),
+    ],
+  },
+  pit: {
+    name: '落とし穴',
+    group: 'TRPG',
+    inWall: false,
+    size: 30,
+    box: [-14, -14, 28, 28],
+    draw: (c) => [
+      el('circle', { cx: 0, cy: 0, r: 13, fill: c.paper, stroke: c.ink, 'stroke-width': 1.5 * c.px }),
+      el('circle', { cx: 0, cy: 0, r: 8, fill: c.ink }),
+    ],
+  },
+  rubble: {
+    name: '瓦礫',
+    group: 'TRPG',
+    inWall: false,
+    size: 40,
+    box: [-15, -13, 30, 26],
+    draw: (c) =>
+      [
+        '-13,-4 -7,-11 -2,-6 -5,1',
+        '1,-9 9,-11 13,-3 6,0',
+        '-10,4 -3,2 0,10 -8,12',
+        '3,4 11,3 13,10 5,12',
+      ].map((points) =>
+        el('polygon', { points, fill: c.paper, stroke: c.ink, 'stroke-width': 1.2 * c.px, 'stroke-linejoin': 'round' }),
+      ),
+  },
+  altar: {
+    name: '祭壇',
+    group: 'TRPG',
+    inWall: false,
+    size: 40,
+    box: [-16, -10, 32, 20],
+    draw: (c) => [
+      rect(c, -15, -9, 30, 18),
+      rect(c, -11, -5, 22, 10, { 'stroke-width': 1 * c.px }),
+      el('circle', { cx: -7, cy: 0, r: 1.8, fill: c.ink }),
+      el('circle', { cx: 7, cy: 0, r: 1.8, fill: c.ink }),
+      line(c, 0, -3, 0, 3, 1.2),
+      line(c, -2.5, -1, 2.5, -1, 1.2),
+    ],
+  },
+  statue: {
+    name: '像',
+    group: 'TRPG',
+    inWall: false,
+    size: 30,
+    box: [-14, -14, 28, 28],
+    draw: (c) => [rect(c, -13, -13, 26, 26), el('circle', { cx: 0, cy: 0, r: 8, fill: c.paper, stroke: c.ink, 'stroke-width': 1.5 * c.px }), el('circle', { cx: 0, cy: 0, r: 3, fill: c.ink })],
+  },
+  barrel: {
+    name: '樽',
+    group: 'TRPG',
+    inWall: false,
+    size: 20,
+    box: [-13, -13, 26, 26],
+    draw: (c) => [
+      el('circle', { cx: 0, cy: 0, r: 12, fill: c.paper, stroke: c.ink, 'stroke-width': 1.5 * c.px }),
+      el('circle', { cx: 0, cy: 0, r: 7, fill: 'none', stroke: c.ink, 'stroke-width': 1 * c.px }),
+    ],
+  },
+  crate: {
+    name: '木箱',
+    group: 'TRPG',
+    inWall: false,
+    size: 20,
+    box: [-13, -13, 26, 26],
+    draw: (c) => [
+      rect(c, -12, -12, 24, 24),
+      rect(c, -9, -9, 18, 18, { fill: 'none', 'stroke-width': 1 * c.px }),
+      line(c, -9, -9, 9, 9, 1),
+      line(c, 9, -9, -9, 9, 1),
+    ],
+  },
+  'token-pc': {
+    name: '味方',
+    group: 'コマ',
+    inWall: false,
+    size: 20,
+    box: [-14, -14, 28, 28],
+    draw: (c) => token(c, c.paper, 'PC', c.ink, 10),
+  },
+  'token-npc': {
+    name: 'NPC',
+    group: 'コマ',
+    inWall: false,
+    size: 20,
+    box: [-14, -14, 28, 28],
+    draw: (c) => token(c, '#bdbdbd', 'N', c.ink, 13),
+  },
+  'token-enemy': {
+    name: '敵',
+    group: 'コマ',
+    inWall: false,
+    size: 20,
+    box: [-14, -14, 28, 28],
+    draw: (c) => token(c, c.ink, '敵', c.paper, 13),
   },
   warning: {
     name: '警告',

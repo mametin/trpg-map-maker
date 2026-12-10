@@ -10,7 +10,16 @@ import {
   newId,
 } from './types'
 import type { AreaPattern, Fill, LineStyle, MapDoc, OpeningStyle, Shape, SymbolKind } from './types'
-import { applyHandle, constrainOrtho, handlesOf, isDegenerate, moveShape, normRect } from './geometry'
+import {
+  applyHandle,
+  constrainOrtho,
+  endpointsOf,
+  handlesOf,
+  isDegenerate,
+  moveShape,
+  normRect,
+  rotateShape90,
+} from './geometry'
 import {
   buildExportSvg,
   el,
@@ -53,6 +62,7 @@ type ToolId =
   | 'circle'
   | 'line'
   | 'marker'
+  | 'fog'
   | `sym-${SymbolKind}`
 
 interface ToolDef {
@@ -99,12 +109,29 @@ const TOOL_GROUPS: { title: string; tools: ToolDef[] }[] = [
       { id: 'rect', label: '四角', key: 'b', hint: 'ドラッグで机・機材などの四角を描きます。' },
       { id: 'circle', label: '円', key: 'c', hint: '中心からドラッグして円を描きます。' },
       { id: 'line', label: '線', key: 'l', hint: 'ドラッグで線を引きます（道路・配管など）。Shift で斜めも可。' },
-      { id: 'marker', label: '番号', key: 'n', hint: 'クリックするたびに 1, 2, 3… と番号マーカーを置きます。' },
+    ],
+  },
+  {
+    title: 'GM',
+    tools: [
+      {
+        id: 'marker',
+        label: '番号',
+        key: 'n',
+        hint: 'クリックするたびに 1, 2, 3… と番号マーカーを置きます。選んで注記（部屋の説明）を書けます。',
+      },
+      {
+        id: 'fog',
+        label: '霧',
+        key: 'g',
+        hint: 'ドラッグで未探索エリアに霧をかけます。プレイヤー用では黒く塗りつぶされ、「晴らす」で見えるようになります。',
+      },
     ],
   },
   { title: '建具', tools: symbolTools('建具') },
   { title: '設備・家具', tools: symbolTools('設備・家具') },
   { title: 'TRPG', tools: symbolTools('TRPG') },
+  { title: 'コマ', tools: symbolTools('コマ') },
   { title: '屋外・設備', tools: symbolTools('屋外・設備') },
 ]
 const ALL_TOOLS = TOOL_GROUPS.flatMap((g) => g.tools)
@@ -147,8 +174,26 @@ type Drag =
   | { kind: 'marquee'; start: Pt; cur: Pt; base: string[] }
 let drag: Drag | null = null
 
-function loadPrefs(): { zoom: number; showGrid: boolean; exportGrid: boolean; player: boolean } {
-  const d = { zoom: 1, showGrid: true, exportGrid: false, player: false }
+interface Prefs {
+  zoom: number
+  showGrid: boolean
+  exportGrid: boolean
+  player: boolean
+  snap: SnapMode
+  snapEnds: boolean
+  printNotes: boolean
+}
+
+function loadPrefs(): Prefs {
+  const d: Prefs = {
+    zoom: 1,
+    showGrid: true,
+    exportGrid: false,
+    player: false,
+    snap: 'half',
+    snapEnds: true,
+    printNotes: true,
+  }
   try {
     return { ...d, ...JSON.parse(localStorage.getItem(PREF_KEY) ?? '{}') }
   } catch {
@@ -325,6 +370,8 @@ function makeDraft(a: Pt, b: Pt, free: boolean): Shape[] {
       return [{ id: newId(), type: 'rect', ...box, fill: defaults.rectFill, rounded: defaults.rectRounded }]
     case 'area':
       return [{ id: newId(), type: 'area', ...box, pattern: defaults.areaPattern, border: defaults.areaBorder }]
+    case 'fog':
+      return [{ id: newId(), type: 'fog', ...box, revealed: false }]
     case 'circle':
       return [
         {
@@ -372,6 +419,8 @@ app.innerHTML = `
     <span id="status">X - / Y -</span>
     <span id="hint"></span>
     <span id="saved"></span>
+    <label class="snap">吸着 <select id="snap-mode"></select></label>
+    <label class="snap" title="壁や線の端に吸い付く"><input type="checkbox" id="snap-ends"> 端点</label>
     <span class="zoom">
       <button data-act="zoom-out" title="縮小">−</button>
       <span id="zoom-label"></span>
@@ -510,7 +559,7 @@ function render() {
     underlayImg.setAttribute('visibility', 'hidden')
   }
   zoomLabel.textContent = `${Math.round(prefs.zoom * 100)}%`
-  shapesLayer.replaceChildren(...sortedShapes(doc, prefs.player).map(renderShape))
+  shapesLayer.replaceChildren(...sortedShapes(doc, prefs.player).map((x) => renderShape(x, prefs.player)))
   decorLayer.replaceChildren(renderDecor(doc))
   renderOverlay()
 }
@@ -518,7 +567,7 @@ function render() {
 function renderOverlay() {
   overlay.replaceChildren()
   for (const d of draft) {
-    const g = renderShape(d)
+    const g = renderShape(d, prefs.player)
     g.setAttribute('opacity', '0.55')
     g.setAttribute('pointer-events', 'none')
     overlay.append(g)
@@ -675,6 +724,20 @@ function row(...children: HTMLElement[]) {
   return d
 }
 
+function noteArea(value: string, onCommit: (v: string) => void) {
+  const wrap = document.createElement('label')
+  wrap.className = 'field column'
+  const span = document.createElement('span')
+  span.textContent = '注記（部屋の説明・出来事）'
+  const t = document.createElement('textarea')
+  t.rows = 6
+  t.value = value
+  t.placeholder = '例：古い木箱が積まれている。奥の木箱には鍵が隠されている。'
+  t.addEventListener('change', () => onCommit(t.value))
+  wrap.append(span, t)
+  return wrap
+}
+
 function note(text: string) {
   const p = document.createElement('p')
   p.className = 'note'
@@ -699,7 +762,7 @@ function renderPanel() {
   }
   const t = toolDefaultsPanel()
   if (t) panel.append(t)
-  panel.append(mapPanel(), underlayPanel(), helpPanel())
+  panel.append(notesPanel(), mapPanel(), underlayPanel(), helpPanel())
 }
 
 function gmField(shapes: Shape[]) {
@@ -828,6 +891,73 @@ function mapPanel(): HTMLElement {
   )
 }
 
+function markersSorted() {
+  return doc.shapes
+    .filter((s): s is Extract<Shape, { type: 'marker' }> => s.type === 'marker')
+    .sort((a, b) => a.num.localeCompare(b.num, 'ja', { numeric: true }))
+}
+
+function notesPanel(): HTMLElement {
+  const markers = markersSorted()
+  if (!markers.length) {
+    return section('注記一覧', note('「番号」ツールで置いたマーカーを選ぶと、部屋の説明や出来事を書き込めます。'))
+  }
+  const list = document.createElement('div')
+  list.className = 'notes-list'
+  for (const m of markers) {
+    const b = document.createElement('button')
+    b.className = 'note-item'
+    b.innerHTML = '<b></b><span></span>'
+    b.querySelector('b')!.textContent = m.num
+    b.querySelector('span')!.textContent = m.title || (m.note ? m.note.split('\n')[0] : '（未記入）')
+    b.title = m.note ?? ''
+    b.addEventListener('click', () => {
+      setToolOnly('select')
+      selected = [m.id]
+      refresh()
+    })
+    list.append(b)
+  }
+  return section(
+    '注記一覧',
+    list,
+    field(
+      '印刷に注記を付ける',
+      checkInput(prefs.printNotes, (v) => {
+        prefs.printNotes = v
+        savePrefs()
+      }),
+    ),
+    row(button('注記を書き出す（.md）', exportNotes)),
+  )
+}
+
+function notesMarkdown(): string {
+  const lines = [`# ${doc.title}`, '']
+  for (const m of markersSorted()) {
+    lines.push(`## ${m.num}. ${m.title || ''}`.trimEnd(), '')
+    if (m.note?.trim()) lines.push(m.note.trim(), '')
+  }
+  return lines.join('\n')
+}
+
+function exportNotes() {
+  download(new Blob([notesMarkdown()], { type: 'text/markdown' }), `${fileBase()}_注記.md`)
+}
+
+function notesHtml(): string {
+  const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  const items = markersSorted()
+    .map(
+      (m) =>
+        `<section><h2><span class="num">${esc(m.num)}</span>${esc(m.title || '')}</h2>${
+          m.note?.trim() ? `<p>${esc(m.note.trim()).replace(/\n/g, '<br>')}</p>` : ''
+        }</section>`,
+    )
+    .join('')
+  return items ? `<div class="notes"><h1>${esc(doc.title)}：注記</h1>${items}</div>` : ''
+}
+
 function deleteCurrentMap() {
   if (!confirm(`「${doc.title}」を削除しますか？この操作は元に戻せません。`)) return
   deleteMap(mapId)
@@ -878,9 +1008,10 @@ function underlayPanel(): HTMLElement {
 function helpPanel(): HTMLElement {
   return section(
     '操作のヒント',
-    note('V 選択 / W 壁 / R 部屋 / D 開口 / T 文字 / F 床塗り / B 四角 / C 円 / L 線 / N 番号'),
+    note('V 選択 / W 壁 / R 部屋 / D 開口 / T 文字 / F 床塗り / B 四角 / C 円 / L 線 / N 番号 / G 霧'),
     note('Ctrl+Z 元に戻す、Ctrl+Y やり直し、Ctrl+C/X/V コピー・切り取り・貼り付け、Ctrl+D 複製、Ctrl+A 全選択、Delete 削除、矢印キーで微調整、Esc で選択ツールへ。'),
     note('「GMのみ」にした図形は、上の「プレイヤー用」をオンにすると画面と出力から隠れます。'),
+    note('右クリックで回転・複製・GMのみ・削除などのメニュー。Alt を押しながら操作すると吸着しません。'),
     note('Ctrl+ホイールで拡大縮小。マップはこのブラウザに自動保存されます。'),
   )
 }
@@ -934,6 +1065,14 @@ function selectedPanel(s: Shape): HTMLElement {
       fields.push(
         field('番号', textInput(s.num, (v) => updateSelected({ num: v.trim().slice(0, 4) || '?' }))),
         field('大きさ', numInput(s.size, { min: 12, max: 80, step: 2 }, (v) => updateSelected({ size: v }))),
+        field('見出し', textInput(s.title ?? '', (v) => updateSelected({ title: v.trim() }), 'marker-title')),
+        noteArea(s.note ?? '', (v) => updateSelected({ note: v })),
+      )
+      break
+    case 'fog':
+      fields.push(
+        field('晴らす（探索済み）', checkInput(s.revealed, (v) => updateSelected({ revealed: v }))),
+        note('プレイヤー用の表示・出力では、晴らしていない霧が黒く塗りつぶされます。GM用の出力には霧は出ません。'),
       )
       break
     case 'symbol':
@@ -964,14 +1103,52 @@ function svgPoint(e: PointerEvent | MouseEvent): Pt {
   return { x: p.x, y: p.y }
 }
 
-function snap(p: Pt): Pt {
-  return { x: Math.round(p.x / SNAP) * SNAP, y: Math.round(p.y / SNAP) * SNAP }
+const SNAP_STEPS = { half: SNAP, full: GRID, none: 1 }
+const SNAP_NAMES = { half: '半マス', full: '1マス', none: 'なし' }
+type SnapMode = keyof typeof SNAP_STEPS
+
+function gridStep(e?: { altKey: boolean }) {
+  return e?.altKey ? 1 : SNAP_STEPS[prefs.snap]
 }
+
+function snap(p: Pt, e?: { altKey: boolean }): Pt {
+  const st = gridStep(e)
+  return { x: Math.round(p.x / st) * st, y: Math.round(p.y / st) * st }
+}
+
+let endpointHit = false
+
+/** 近くに壁・線などの端点があればそこへ吸着、なければマス目に吸着 */
+function snapPoint(raw: Pt, e: { altKey: boolean }, excludeId?: string): Pt {
+  endpointHit = false
+  if (!e.altKey && prefs.snapEnds) {
+    let best: Pt | null = null
+    let bd = 9 / prefs.zoom
+    for (const s of doc.shapes) {
+      if (s.id === excludeId) continue
+      for (const q of endpointsOf(s)) {
+        const d = Math.hypot(q.x - raw.x, q.y - raw.y)
+        if (d < bd) {
+          bd = d
+          best = q
+        }
+      }
+    }
+    if (best) {
+      endpointHit = true
+      return { ...best }
+    }
+  }
+  return snap(raw, e)
+}
+
+const DRAW_TOOLS: ToolId[] = ['wall', 'room', 'opening', 'line', 'rect', 'area', 'circle', 'fog']
 
 svg.addEventListener('pointerdown', (e) => {
   if (e.button !== 0) return
+  hideContextMenu()
   const raw = svgPoint(e)
-  const p = snap(raw)
+  const p = snap(raw, e)
   const target = e.target as Element
 
   if (tool === 'select') {
@@ -981,8 +1158,7 @@ svg.addEventListener('pointerdown', (e) => {
       begin()
       drag = { kind: 'handle', id: single.id, key: handle.getAttribute('data-handle')!, orig: single }
     } else {
-      const node = target.closest('#layer-shapes [data-id]')
-      const hit = findShape(node?.getAttribute('data-id'))
+      const hit = hitShape(target)
       if (hit && e.shiftKey) {
         selected = selected.includes(hit.id) ? selected.filter((id) => id !== hit.id) : [...selected, hit.id]
         refresh()
@@ -991,7 +1167,7 @@ svg.addEventListener('pointerdown', (e) => {
       if (hit) {
         if (!selected.includes(hit.id)) selected = [hit.id]
         begin()
-        drag = { kind: 'move', start: p, origs: selectedShapes() }
+        drag = { kind: 'move', start: raw, origs: selectedShapes() }
       } else {
         drag = { kind: 'marquee', start: raw, cur: raw, base: e.shiftKey ? selected : [] }
         if (!e.shiftKey) selected = []
@@ -1028,31 +1204,41 @@ svg.addEventListener('pointerdown', (e) => {
     commit(() => doc.shapes.push(s))
     return
   } else {
-    drag = { kind: 'draw', start: p }
-    draft = makeDraft(p, p, e.shiftKey)
+    const q = snapPoint(raw, e)
+    drag = { kind: 'draw', start: q }
+    draft = makeDraft(q, q, e.shiftKey)
     renderOverlay()
   }
   svg.setPointerCapture(e.pointerId)
 })
 
-svg.addEventListener('pointermove', (e) => {
-  const raw = svgPoint(e)
-  const p = snap(raw)
+function showCursor(p: Pt, visible: boolean) {
   cursorDot.setAttribute('cx', String(p.x))
   cursorDot.setAttribute('cy', String(p.y))
-  cursorDot.setAttribute('visibility', tool === 'select' && !drag ? 'hidden' : 'visible')
-  statusEl.textContent = `X ${p.x / GRID} / Y ${p.y / GRID}（マス）`
+  cursorDot.setAttribute('visibility', visible ? 'visible' : 'hidden')
+  cursorDot.setAttribute('fill', endpointHit ? '#e8710a' : '#1e6fd9')
+  cursorDot.setAttribute('r', endpointHit ? '5' : '3')
+}
+
+svg.addEventListener('pointermove', (e) => {
+  const raw = svgPoint(e)
+  endpointHit = false
+  const drawing = DRAW_TOOLS.includes(tool)
+  const p = drawing || drag?.kind === 'handle' ? snapPoint(raw, e, drag?.kind === 'handle' ? drag.id : undefined) : snap(raw, e)
+  showCursor(p, tool !== 'select' || drag?.kind === 'handle')
+  statusEl.textContent = `X ${Math.round((p.x / GRID) * 100) / 100} / Y ${Math.round((p.y / GRID) * 100) / 100}（マス）`
   if (!drag) return
 
   if (drag.kind === 'move') {
-    const dx = p.x - drag.start.x
-    const dy = p.y - drag.start.y
+    const st = gridStep(e)
+    const dx = Math.round((raw.x - drag.start.x) / st) * st
+    const dy = Math.round((raw.y - drag.start.y) / st) * st
     for (const o of drag.origs) replaceShape(moveShape(o, dx, dy))
     render()
   } else if (drag.kind === 'handle') {
     const o = drag.orig
     let q = p
-    if (!e.shiftKey && (o.type === 'wall' || o.type === 'opening' || o.type === 'line')) {
+    if (!e.shiftKey && !endpointHit && (o.type === 'wall' || o.type === 'opening' || o.type === 'line')) {
       const [ax, ay] = drag.key === 'p1' ? [o.x2, o.y2] : [o.x1, o.y1]
       q = constrainOrtho(ax, ay, p.x, p.y)
     }
@@ -1062,10 +1248,145 @@ svg.addEventListener('pointermove', (e) => {
     drag.cur = raw
     renderOverlay()
   } else {
-    draft = makeDraft(drag.start, p, e.shiftKey)
+    const free = e.shiftKey || endpointHit
+    draft = makeDraft(drag.start, p, free)
     renderOverlay()
   }
 })
+
+function hitShape(target: Element): Shape | undefined {
+  const node = target.closest('#layer-shapes [data-id]')
+  return findShape(node?.getAttribute('data-id'))
+}
+
+// ───────────────────────── 右クリックメニュー ─────────────────────────
+
+const ctxMenu = document.createElement('div')
+ctxMenu.className = 'ctx-menu'
+ctxMenu.hidden = true
+document.body.append(ctxMenu)
+
+function hideContextMenu() {
+  ctxMenu.hidden = true
+}
+
+type MenuItem = { label: string; key?: string; run: () => void; danger?: boolean; disabled?: boolean } | 'sep'
+
+function rotateSelected() {
+  const sel = selectedShapes()
+  if (!sel.length) return
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  for (const s of sel) {
+    const node = shapesLayer.querySelector<SVGGElement>(`[data-id="${s.id}"]`)
+    if (!node) continue
+    const b = node.getBBox()
+    minX = Math.min(minX, b.x)
+    minY = Math.min(minY, b.y)
+    maxX = Math.max(maxX, b.x + b.width)
+    maxY = Math.max(maxY, b.y + b.height)
+  }
+  if (!Number.isFinite(minX)) return
+  // 1つだけの記号はその場で回す。それ以外は全体の中心で回す
+  const single = sel.length === 1 && sel[0].type === 'symbol' ? sel[0] : null
+  const c = single ? { x: single.x, y: single.y } : snap({ x: (minX + maxX) / 2, y: (minY + maxY) / 2 })
+  commit(() => sel.forEach((s) => replaceShape(rotateShape90(s, c.x, c.y))))
+}
+
+function menuItems(): MenuItem[] {
+  const sel = selectedShapes()
+  const hasClip = loadClipboard().length > 0
+  if (!sel.length) {
+    return [
+      { label: '貼り付け', key: 'Ctrl+V', run: paste, ...(hasClip ? {} : { disabled: true }) },
+      { label: 'すべて選択', key: 'Ctrl+A', run: selectAll },
+    ]
+  }
+  const items: MenuItem[] = [{ label: '90° 回転', run: rotateSelected }]
+  if (sel.every((s) => s.type === 'symbol')) {
+    items.push({ label: '左右反転', run: () => commit(() => sel.forEach((s) => s.type === 'symbol' && replaceShape({ ...s, flip: !s.flip }))) })
+  }
+  const fogs = sel.filter((s) => s.type === 'fog')
+  if (fogs.length) {
+    const allRevealed = fogs.every((s) => s.type === 'fog' && s.revealed)
+    items.push({
+      label: allRevealed ? '霧を戻す' : '霧を晴らす',
+      run: () => commit(() => fogs.forEach((s) => s.type === 'fog' && replaceShape({ ...s, revealed: !allRevealed }))),
+    })
+  }
+  const allGm = sel.every((s) => s.gm)
+  items.push(
+    { label: allGm ? 'GMのみを解除' : 'GMのみにする', run: () => updateSelected({ gm: !allGm }) },
+    'sep',
+    { label: '複製', key: 'Ctrl+D', run: duplicateSelected },
+    { label: 'コピー', key: 'Ctrl+C', run: copySelected },
+    {
+      label: '切り取り',
+      key: 'Ctrl+X',
+      run: () => {
+        copySelected()
+        deleteSelected()
+      },
+    },
+    ...(hasClip ? [{ label: '貼り付け', key: 'Ctrl+V', run: paste }] : []),
+    'sep',
+    { label: '最前面へ', run: () => reorderSelected(true) },
+    { label: '最背面へ', run: () => reorderSelected(false) },
+    'sep',
+    { label: '削除', key: 'Delete', run: deleteSelected, danger: true },
+  )
+  return items
+}
+
+function showContextMenu(x: number, y: number) {
+  ctxMenu.replaceChildren()
+  for (const it of menuItems()) {
+    if (it === 'sep') {
+      ctxMenu.append(Object.assign(document.createElement('hr')))
+      continue
+    }
+    const b = document.createElement('button')
+    b.className = it.danger ? 'danger' : ''
+    b.disabled = !!(it as { disabled?: boolean }).disabled
+    b.innerHTML = '<span></span><kbd></kbd>'
+    b.querySelector('span')!.textContent = it.label
+    b.querySelector('kbd')!.textContent = it.key ?? ''
+    b.addEventListener('click', () => {
+      hideContextMenu()
+      it.run()
+    })
+    ctxMenu.append(b)
+  }
+  ctxMenu.hidden = false
+  const r = ctxMenu.getBoundingClientRect()
+  ctxMenu.style.left = `${Math.min(x, window.innerWidth - r.width - 4)}px`
+  ctxMenu.style.top = `${Math.min(y, window.innerHeight - r.height - 4)}px`
+}
+
+svg.addEventListener('contextmenu', (e) => {
+  e.preventDefault()
+  if (drag) return
+  const hit = hitShape(e.target as Element)
+  if (hit && !selected.includes(hit.id)) selected = [hit.id]
+  if (!hit) selected = []
+  if (hit) setToolOnly('select')
+  refresh()
+  showContextMenu(e.clientX, e.clientY)
+})
+
+window.addEventListener('pointerdown', (e) => {
+  if (!ctxMenu.contains(e.target as Node)) hideContextMenu()
+})
+window.addEventListener('blur', hideContextMenu)
+stage.addEventListener('scroll', hideContextMenu)
+
+function selectAll() {
+  setToolOnly('select')
+  selected = sortedShapes(doc, prefs.player).map((s) => s.id)
+  refresh()
+}
 
 function shapesInRect(r: { x: number; y: number; w: number; h: number }): string[] {
   const ids: string[] = []
@@ -1156,9 +1477,7 @@ window.addEventListener('keydown', (e) => {
     paste()
   } else if (mod && k === 'a') {
     e.preventDefault()
-    setToolOnly('select')
-    selected = sortedShapes(doc, prefs.player).map((s) => s.id)
-    refresh()
+    selectAll()
   } else if (e.key === 'Delete' || e.key === 'Backspace') {
     if (selected.length) {
       e.preventDefault()
@@ -1166,11 +1485,12 @@ window.addEventListener('keydown', (e) => {
     }
   } else if (e.key.startsWith('Arrow') && selected.length) {
     e.preventDefault()
-    const step = e.shiftKey ? GRID : SNAP
+    const step = e.shiftKey ? GRID : Math.max(SNAP_STEPS[prefs.snap], 1)
     const d = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key]
     const sel = selectedShapes()
     if (d) commit(() => sel.forEach((s) => replaceShape(moveShape(s, d[0], d[1]))))
   } else if (e.key === 'Escape') {
+    hideContextMenu()
     drag = null
     selected = []
     setTool('select')
@@ -1225,6 +1545,8 @@ function exportSvg() {
 
 function printMap() {
   const { svg: text, w, h } = buildExportSvg(doc, exportOptions())
+  // 注記は GM 向けの情報なので、プレイヤー用のときは印刷しない
+  const withNotes = prefs.printNotes && !prefs.player
   const landscape = w >= h
   const frame = document.createElement('iframe')
   frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0'
@@ -1235,9 +1557,15 @@ function printMap() {
 <style>
 @page { size: A4 ${landscape ? 'landscape' : 'portrait'}; margin: 10mm; }
 html, body { margin: 0; height: 100%; }
-body { display: flex; align-items: center; justify-content: center; }
 svg { max-width: 100%; max-height: 100%; width: auto; height: auto; }
-</style></head><body>${text}</body></html>`)
+.page { height: 100%; display: flex; align-items: center; justify-content: center; }
+.notes { break-before: page; font-family: system-ui, sans-serif; font-size: 11pt; line-height: 1.7; }
+.notes h1 { font-size: 15pt; }
+.notes h2 { font-size: 12pt; margin: 14px 0 4px; display: flex; align-items: center; gap: 8px; }
+.notes .num { display: inline-flex; align-items: center; justify-content: center; min-width: 22px; height: 22px; padding: 0 4px; border-radius: 11px; background: #111; color: #fff; font-size: 10pt; }
+.notes p { margin: 0 0 0 30px; }
+.notes section { break-inside: avoid; }
+</style></head><body><div class="page">${text}</div>${withNotes ? notesHtml() : ''}</body></html>`)
   d.close()
   const svgEl = d.querySelector('svg')
   if (svgEl) {
@@ -1324,6 +1652,26 @@ app.addEventListener('click', (e) => {
 })
 
 mapSelect.addEventListener('change', () => switchMap(mapSelect.value))
+
+const snapSelect = app.querySelector<HTMLSelectElement>('#snap-mode')!
+for (const [k, label] of Object.entries(SNAP_NAMES)) {
+  const o = document.createElement('option')
+  o.value = k
+  o.textContent = label
+  o.selected = k === prefs.snap
+  snapSelect.append(o)
+}
+snapSelect.addEventListener('change', () => {
+  prefs.snap = snapSelect.value as SnapMode
+  savePrefs()
+  snapSelect.blur()
+})
+const snapEnds = app.querySelector<HTMLInputElement>('#snap-ends')!
+snapEnds.checked = prefs.snapEnds
+snapEnds.addEventListener('change', () => {
+  prefs.snapEnds = snapEnds.checked
+  savePrefs()
+})
 
 exportGrid.checked = prefs.exportGrid
 exportGrid.addEventListener('change', () => {

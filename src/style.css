@@ -89,3 +89,30 @@ button.danger { color: #c62828; border-color: #e0a0a0; }
   background: #333; color: #eee; border: 1px solid #555; border-radius: 4px;
 }
 .field input[type='range'] { width: 110px; }
+
+/* 右クリックメニュー */
+.ctx-menu {
+  position: fixed; z-index: 100; min-width: 190px; padding: 4px;
+  background: #fff; border: 1px solid #bbb; border-radius: 6px; box-shadow: 0 4px 16px rgba(0,0,0,.18);
+}
+.ctx-menu button {
+  display: flex; justify-content: space-between; gap: 16px; width: 100%;
+  border: 0; border-radius: 4px; padding: 6px 10px; text-align: left; background: none;
+}
+.ctx-menu button:hover:not(:disabled) { background: #eaf2fd; }
+.ctx-menu kbd { font: inherit; font-size: 11px; color: #888; }
+.ctx-menu hr { border: 0; border-top: 1px solid #e3e3e3; margin: 4px 0; }
+
+/* 注記 */
+.field.column { flex-direction: column; align-items: stretch; }
+.field textarea { font: inherit; font-size: 12px; padding: 4px; resize: vertical; }
+.notes-list { display: flex; flex-direction: column; gap: 3px; max-height: 220px; overflow-y: auto; margin-bottom: 8px; }
+.note-item { display: flex; align-items: center; gap: 8px; text-align: left; padding: 4px 6px; }
+.note-item b {
+  display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+  min-width: 20px; height: 20px; padding: 0 4px; border-radius: 10px; background: #111; color: #fff; font-size: 11px;
+}
+.note-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.snap { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+.snap select { font: inherit; font-size: 12px; }

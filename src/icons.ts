@@ -13,6 +13,7 @@ const ICON_BODY: Record<string, string> = {
   rect: '<rect x="4" y="7" width="16" height="10"/>',
   circle: '<circle cx="12" cy="12" r="8"/>',
   line: '<line x1="4" y1="20" x2="20" y2="4"/>',
+  fog: '<rect x="3" y="5" width="18" height="14" fill="currentColor" fill-opacity=".45" stroke-dasharray="3 2"/><path d="M7 13 h4 M9 10 h8 M10 16 h6" stroke-width="1.4"/>',
   marker:
     '<circle cx="12" cy="12" r="9" fill="currentColor" stroke="none"/><text x="12" y="16.5" text-anchor="middle" font-size="12" font-weight="700" fill="var(--btn-bg, #fff)" stroke="none">1</text>',
 }
