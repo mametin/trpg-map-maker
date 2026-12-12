@@ -51,6 +51,10 @@ interface Base {
   id: string
   /** true のときプレイヤー用表示・出力では隠す */
   gm?: boolean
+  /** 線・文字の色（未指定は黒） */
+  color?: string
+  /** 塗りの色（四角・記号。未指定は白） */
+  fillColor?: string
 }
 
 export interface Seg {
@@ -143,7 +147,17 @@ export interface Sym extends Base {
   flip?: boolean
 }
 
-export type Shape = Wall | Opening | Line | Rect | Area | Circle | Label | Marker | Sym | Fog
+/** 画像（マイ記号の画像など） */
+export interface ImageShape extends Base {
+  type: 'image'
+  x: number
+  y: number
+  w: number
+  h: number
+  data: string
+}
+
+export type Shape = Wall | Opening | Line | Rect | Area | Circle | Label | Marker | Sym | Fog | ImageShape
 
 export interface MapScale {
   /** 1マスあたりの長さ */
@@ -155,6 +169,8 @@ export interface MapScale {
 export interface MapDoc {
   version: 1
   title: string
+  /** マップ一覧でのフォルダ名（空ならフォルダなし） */
+  folder: string
   cols: number
   rows: number
   scale: MapScale
@@ -173,6 +189,7 @@ export const SHAPE_NAMES: Record<Shape['type'], string> = {
   marker: '番号',
   symbol: '記号',
   fog: '霧',
+  image: '画像',
 }
 
 export const OPENING_NAMES: Record<OpeningStyle, string> = {

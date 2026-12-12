@@ -12,6 +12,7 @@ const underlayKey = (id: string) => `${P}underlay:${id}`
 export interface MapMeta {
   id: string
   title: string
+  folder?: string
   updated: number
 }
 
@@ -26,7 +27,7 @@ export interface Underlay {
 }
 
 export function emptyDoc(title = '無題のマップ', cols = 40, rows = 28): MapDoc {
-  return { version: 1, title, cols, rows, scale: defaultScale(), compass: false, shapes: [] }
+  return { version: 1, title, folder: '', cols, rows, scale: defaultScale(), compass: false, shapes: [] }
 }
 
 /** 読み込んだデータを検証し、古い形式も今の形式にそろえる */
@@ -44,6 +45,7 @@ export function validateDoc(raw: unknown): MapDoc | null {
   return {
     version: 1,
     title: typeof o.title === 'string' && o.title.trim() ? o.title : '無題のマップ',
+    folder: typeof o.folder === 'string' ? o.folder : '',
     cols: clamp(o.cols, 40),
     rows: clamp(o.rows, 28),
     scale:
@@ -82,7 +84,7 @@ export function saveMap(id: string, doc: MapDoc): boolean {
   try {
     localStorage.setItem(mapKey(id), JSON.stringify(doc))
     const list = listMaps()
-    const meta = { id, title: doc.title, updated: Date.now() }
+    const meta = { id, title: doc.title, folder: doc.folder, updated: Date.now() }
     const i = list.findIndex((m) => m.id === id)
     if (i >= 0) list[i] = meta
     else list.push(meta)
@@ -158,4 +160,32 @@ export function saveClipboard(shapes: Shape[]) {
 export function loadClipboard(): Shape[] {
   const v = readJson<Shape[]>(CLIP_KEY)
   return Array.isArray(v) ? v : []
+}
+
+// ───────── マイ記号 ─────────
+
+const STAMP_KEY = P + 'stamps'
+
+export interface Stamp {
+  id: string
+  name: string
+  folder: string
+  /** 中心を原点にそろえた図形 */
+  shapes: Shape[]
+  w: number
+  h: number
+}
+
+export function loadStamps(): Stamp[] {
+  const v = readJson<Stamp[]>(STAMP_KEY)
+  return Array.isArray(v) ? v.filter((s) => s && Array.isArray(s.shapes)) : []
+}
+
+export function saveStamps(list: Stamp[]): boolean {
+  try {
+    localStorage.setItem(STAMP_KEY, JSON.stringify(list))
+    return true
+  } catch {
+    return false
+  }
 }

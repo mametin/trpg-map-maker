@@ -70,6 +70,7 @@ export function sampleDoc(): MapDoc {
   return {
     version: 1,
     title: '施設サンプル',
+    folder: 'サンプル',
     cols: 40,
     rows: 28,
     scale: defaultScale(),

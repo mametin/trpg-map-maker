@@ -37,9 +37,14 @@ button.danger { color: #c62828; border-color: #e0a0a0; }
   display: flex; flex-direction: column; gap: 4px; width: 124px; flex-shrink: 0;
   padding: 8px; background: #f7f7f8; border-right: 1px solid #ccc; overflow-y: auto;
 }
-.tool-group { font-size: 11px; color: #777; margin: 8px 0 0; }
-.tool-group:first-child { margin-top: 0; }
-.tool-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+.toolbar button.tool-group {
+  display: block; flex-shrink: 0; width: 100%; text-align: left; font-size: 11px; color: #666;
+  margin: 8px 0 0; padding: 2px 0; border: 0; background: none;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.toolbar button.tool-group:hover { color: var(--accent); }
+.toolbar button.tool-group:first-child { margin-top: 0; }
+.tool-grid { flex-shrink: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
 .toolbar button {
   --btn-bg: #fff;
   display: flex; flex-direction: column; align-items: center; gap: 2px;
@@ -116,3 +121,11 @@ button.danger { color: #c62828; border-color: #e0a0a0; }
 
 .snap { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
 .snap select { font: inherit; font-size: 12px; }
+
+/* 色の選択 */
+.swatches { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.swatch { width: 22px; height: 22px; padding: 0; border: 1px solid #999; border-radius: 50%; }
+.swatch.active { outline: 2px solid var(--accent); outline-offset: 1px; }
+.swatches input[type='color'] { width: 28px; height: 24px; padding: 0; border: 1px solid #999; background: none; cursor: pointer; }
+.with-list input { width: 140px; font: inherit; padding: 3px 4px; }
+.toolbar .cap { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }

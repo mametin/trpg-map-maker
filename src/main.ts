@@ -26,6 +26,7 @@ import {
   fillPatterns,
   gridPattern,
   renderDecor,
+  layerOf,
   renderShape,
   sortedShapes,
 } from './render'
@@ -40,14 +41,16 @@ import {
   listMaps,
   loadClipboard,
   loadMap,
+  loadStamps,
   loadUnderlay,
   saveClipboard,
   saveMap,
+  saveStamps,
   saveUnderlay,
   setCurrentId,
   validateDoc,
 } from './storage'
-import type { Underlay } from './storage'
+import type { Stamp, Underlay } from './storage'
 
 // ───────────────────────── ツール定義 ─────────────────────────
 
@@ -64,6 +67,7 @@ type ToolId =
   | 'marker'
   | 'fog'
   | `sym-${SymbolKind}`
+  | `stamp-${string}`
 
 interface ToolDef {
   id: ToolId
@@ -155,6 +159,10 @@ const defaults = {
   symbolScale: 1,
   symbolRotation: 0,
   symbolFlip: false,
+  /** 線の色（空は黒） */
+  color: '',
+  /** 塗りの色（空は白） */
+  fillColor: '',
 }
 
 const prefs = loadPrefs()
@@ -165,6 +173,7 @@ let underlay: Underlay | null = loadUnderlay(mapId)
 let selected: string[] = []
 let tool: ToolId = 'select'
 let draft: Shape[] = []
+let stamps: Stamp[] = loadStamps()
 
 type Pt = { x: number; y: number }
 type Drag =
@@ -182,6 +191,8 @@ interface Prefs {
   snap: SnapMode
   snapEnds: boolean
   printNotes: boolean
+  /** 折りたたんだツール欄のグループ */
+  collapsed: string[]
 }
 
 function loadPrefs(): Prefs {
@@ -193,6 +204,7 @@ function loadPrefs(): Prefs {
     snap: 'half',
     snapEnds: true,
     printNotes: true,
+    collapsed: [],
   }
   try {
     return { ...d, ...JSON.parse(localStorage.getItem(PREF_KEY) ?? '{}') }
@@ -335,7 +347,59 @@ function nextMarkerNum(): string {
   return String(nums.length ? Math.max(...nums) + 1 : 1)
 }
 
+/** 新しく描く図形に、選択中の色を付ける */
+function withColor<T extends Shape>(s: T): T {
+  if (s.type === 'fog' || s.type === 'image') return s
+  const out = { ...s }
+  if (defaults.color) out.color = defaults.color
+  if (defaults.fillColor && (s.type === 'rect' || s.type === 'symbol')) out.fillColor = defaults.fillColor
+  return out
+}
+
 function makeDraft(a: Pt, b: Pt, free: boolean): Shape[] {
+  return makeDraftRaw(a, b, free).map(withColor)
+}
+
+function isPlaceTool() {
+  return tool === 'label' || tool === 'marker' || tool.startsWith('sym-') || tool.startsWith('stamp-')
+}
+
+function currentStamp(): Stamp | undefined {
+  return tool.startsWith('stamp-') ? stamps.find((s) => s.id === tool.slice(6)) : undefined
+}
+
+/** クリックで置くツールが、位置 p に置く図形（プレビューにも使う） */
+function placeShapes(p: Pt): Shape[] {
+  if (tool === 'label') {
+    return [withColor({ id: newId(), type: 'label', x: p.x, y: p.y, text: '部屋名', size: defaults.labelSize })]
+  }
+  if (tool === 'marker') {
+    return [
+      withColor({ id: newId(), type: 'marker', x: p.x, y: p.y, num: nextMarkerNum(), size: defaults.markerSize }),
+    ]
+  }
+  if (tool.startsWith('sym-')) {
+    const kind = tool.slice(4) as SymbolKind
+    const def = SYMBOLS[kind]
+    return [
+      withColor({
+        id: newId(),
+        type: 'symbol',
+        kind,
+        x: p.x,
+        y: p.y,
+        size: Math.round(def.size * defaults.symbolScale),
+        rotation: defaults.symbolRotation,
+        flip: defaults.symbolFlip,
+        ...(def.gm ? { gm: true } : {}),
+      }),
+    ]
+  }
+  const st = currentStamp()
+  return st ? st.shapes.map((s) => ({ ...moveShape(s, p.x, p.y), id: newId() })) : []
+}
+
+function makeDraftRaw(a: Pt, b: Pt, free: boolean): Shape[] {
   const end = free ? b : constrainOrtho(a.x, a.y, b.x, b.y)
   const box = normRect({ x: a.x, y: a.y, w: b.x - a.x, h: b.y - a.y })
   switch (tool) {
@@ -429,6 +493,7 @@ app.innerHTML = `
   </footer>
   <input type="file" id="file" accept=".json,application/json" hidden />
   <input type="file" id="image-file" accept="image/*" hidden />
+  <input type="file" id="stamp-file" accept="image/*" hidden />
 `
 
 const toolbar = app.querySelector<HTMLElement>('.toolbar')!
@@ -440,6 +505,7 @@ const savedAt = app.querySelector<HTMLElement>('#saved')!
 const zoomLabel = app.querySelector<HTMLElement>('#zoom-label')!
 const fileInput = app.querySelector<HTMLInputElement>('#file')!
 const imageInput = app.querySelector<HTMLInputElement>('#image-file')!
+const stampInput = app.querySelector<HTMLInputElement>('#stamp-file')!
 const exportGrid = app.querySelector<HTMLInputElement>('#export-grid')!
 const playerView = app.querySelector<HTMLInputElement>('#player-view')!
 const mapSelect = app.querySelector<HTMLSelectElement>('#map-select')!
@@ -464,24 +530,86 @@ svg.append(
 )
 stage.append(svg)
 
-for (const group of TOOL_GROUPS) {
-  const h = document.createElement('div')
-  h.className = 'tool-group'
-  h.textContent = group.title
-  const grid = document.createElement('div')
-  grid.className = 'tool-grid'
-  for (const t of group.tools) {
-    const b = document.createElement('button')
-    b.dataset.tool = t.id
-    b.innerHTML = `${toolIcon(t.id)}<span class="cap"></span>`
-    b.querySelector('.cap')!.textContent = t.label
-    b.title = t.key ? `${t.label}（${t.key.toUpperCase()}）` : t.label
-    b.setAttribute('aria-label', t.label)
-    b.addEventListener('click', () => setTool(t.id))
-    grid.append(b)
-  }
-  toolbar.append(h, grid)
+function stampIcon(st: Stamp): string {
+  const size = Math.max(st.w, st.h, 10) + 4
+  const icon = el('svg', {
+    class: 'icon',
+    viewBox: `${-size / 2} ${-size / 2} ${size} ${size}`,
+    width: 24,
+    height: 24,
+    'aria-hidden': 'true',
+  })
+  const sorted = [...st.shapes].sort((a, b) => layerOf(a) - layerOf(b))
+  for (const x of sorted) icon.append(renderShape(x))
+  return icon.outerHTML
 }
+
+function stampFolders(): string[] {
+  return [...new Set(stamps.map((s) => s.folder))].sort((a, b) => a.localeCompare(b, 'ja'))
+}
+
+interface ToolButton {
+  id: ToolId
+  label: string
+  title: string
+  icon: string
+}
+
+function toolbarGroups(): { key: string; title: string; tools: ToolButton[] }[] {
+  const groups = TOOL_GROUPS.map((g) => ({
+    key: g.title,
+    title: g.title,
+    tools: g.tools.map((t) => ({
+      id: t.id,
+      label: t.label,
+      title: t.key ? `${t.label}（${t.key.toUpperCase()}）` : t.label,
+      icon: toolIcon(t.id),
+    })),
+  }))
+  for (const f of stampFolders()) {
+    groups.push({
+      key: `stamp:${f}`,
+      title: f ? `マイ記号／${f}` : 'マイ記号',
+      tools: stamps
+        .filter((st) => st.folder === f)
+        .map((st) => ({ id: `stamp-${st.id}` as ToolId, label: st.name, title: st.name, icon: stampIcon(st) })),
+    })
+  }
+  return groups
+}
+
+function buildToolbar() {
+  toolbar.replaceChildren()
+  for (const group of toolbarGroups()) {
+    const closed = prefs.collapsed.includes(group.key)
+    const h = document.createElement('button')
+    h.className = 'tool-group'
+    h.textContent = `${closed ? '▸' : '▾'} ${group.title}`
+    h.setAttribute('aria-expanded', String(!closed))
+    h.addEventListener('click', () => {
+      prefs.collapsed = closed ? prefs.collapsed.filter((k) => k !== group.key) : [...prefs.collapsed, group.key]
+      savePrefs()
+      buildToolbar()
+    })
+    toolbar.append(h)
+    if (closed) continue
+    const grid = document.createElement('div')
+    grid.className = 'tool-grid'
+    for (const t of group.tools) {
+      const b = document.createElement('button')
+      b.dataset.tool = t.id
+      b.innerHTML = `${t.icon}<span class="cap"></span>`
+      b.querySelector('.cap')!.textContent = t.label
+      b.title = t.title
+      b.setAttribute('aria-label', t.label)
+      b.classList.toggle('active', t.id === tool)
+      b.addEventListener('click', () => setTool(t.id))
+      grid.append(b)
+    }
+    toolbar.append(grid)
+  }
+}
+buildToolbar()
 
 function setToolOnly(id: ToolId) {
   tool = id
@@ -494,17 +622,27 @@ function setTool(id: ToolId) {
   refresh()
 }
 
+function mapFolders(): string[] {
+  return [...new Set(listMaps().map((m) => m.folder ?? ''))].filter(Boolean).sort((a, b) => a.localeCompare(b, 'ja'))
+}
+
 function renderMapSelect() {
   const maps = listMaps()
-  mapSelect.replaceChildren(
-    ...maps.map((m) => {
-      const o = document.createElement('option')
-      o.value = m.id
-      o.textContent = m.title
-      o.selected = m.id === mapId
-      return o
-    }),
-  )
+  const option = (m: { id: string; title: string }) => {
+    const o = document.createElement('option')
+    o.value = m.id
+    o.textContent = m.title
+    o.selected = m.id === mapId
+    return o
+  }
+  const nodes: HTMLElement[] = maps.filter((m) => !m.folder).map(option)
+  for (const f of mapFolders()) {
+    const g = document.createElement('optgroup')
+    g.label = `📁 ${f}`
+    g.append(...maps.filter((m) => m.folder === f).map(option))
+    nodes.push(g)
+  }
+  mapSelect.replaceChildren(...nodes)
 }
 
 function switchMap(id: string) {
@@ -531,10 +669,13 @@ function addMap(d: MapDoc) {
 function refresh() {
   render()
   renderPanel()
-  for (const b of toolbar.querySelectorAll<HTMLButtonElement>('button')) {
+  for (const b of toolbar.querySelectorAll<HTMLButtonElement>('button[data-tool]')) {
     b.classList.toggle('active', b.dataset.tool === tool)
   }
-  hintEl.textContent = ALL_TOOLS.find((t) => t.id === tool)?.hint ?? ''
+  const st = currentStamp()
+  hintEl.textContent = st
+    ? `クリックした位置にマイ記号「${st.name}」を置きます。`
+    : (ALL_TOOLS.find((t) => t.id === tool)?.hint ?? '')
   svg.classList.toggle('drawing', tool !== 'select')
 }
 
@@ -724,6 +865,70 @@ function row(...children: HTMLElement[]) {
   return d
 }
 
+/** 入力欄に候補リスト（既存のフォルダ名など）を付ける */
+function withList(input: HTMLInputElement, id: string, options: string[], placeholder = '') {
+  const wrap = document.createElement('span')
+  wrap.className = 'with-list'
+  const list = document.createElement('datalist')
+  list.id = id
+  for (const o of options) {
+    const opt = document.createElement('option')
+    opt.value = o
+    list.append(opt)
+  }
+  input.setAttribute('list', id)
+  input.placeholder = placeholder
+  wrap.append(input, list)
+  return wrap
+}
+
+const LINE_COLORS: [string, string][] = [
+  ['', '黒'],
+  ['#c62828', '赤'],
+  ['#1565c0', '青'],
+  ['#2e7d32', '緑'],
+  ['#e8710a', '橙'],
+  ['#6a1b9a', '紫'],
+  ['#757575', '灰'],
+]
+const FILL_COLORS: [string, string][] = [
+  ['', '白'],
+  ['#f8d7da', '赤'],
+  ['#d6e4f7', '青'],
+  ['#d9ead3', '緑'],
+  ['#fff2cc', '黄'],
+  ['#d6d6d6', '灰'],
+  ['#111111', '黒'],
+]
+
+function colorField(label: string, kind: 'line' | 'fill', value: string, onCommit: (v: string) => void) {
+  const base = kind === 'line' ? '#111111' : '#ffffff'
+  const wrap = document.createElement('div')
+  wrap.className = 'field column'
+  const span = document.createElement('span')
+  span.textContent = label
+  const sw = document.createElement('div')
+  sw.className = 'swatches'
+  for (const [c, name] of kind === 'line' ? LINE_COLORS : FILL_COLORS) {
+    const b = document.createElement('button')
+    b.className = 'swatch'
+    b.style.background = c || base
+    b.title = name
+    b.setAttribute('aria-label', `${label}：${name}`)
+    b.classList.toggle('active', value === c)
+    b.addEventListener('click', () => onCommit(c))
+    sw.append(b)
+  }
+  const custom = document.createElement('input')
+  custom.type = 'color'
+  custom.value = /^#[0-9a-f]{6}$/i.test(value) ? value : base
+  custom.title = '好きな色'
+  custom.addEventListener('change', () => onCommit(custom.value))
+  sw.append(custom)
+  wrap.append(span, sw)
+  return wrap
+}
+
 function noteArea(value: string, onCommit: (v: string) => void) {
   const wrap = document.createElement('label')
   wrap.className = 'field column'
@@ -762,13 +967,135 @@ function renderPanel() {
   }
   const t = toolDefaultsPanel()
   if (t) panel.append(t)
-  panel.append(notesPanel(), mapPanel(), underlayPanel(), helpPanel())
+  const c = toolColorPanel()
+  if (c) panel.append(c)
+  panel.append(notesPanel(), mapPanel(), stampsPanel(), underlayPanel(), helpPanel())
 }
 
 function gmField(shapes: Shape[]) {
   const all = shapes.every((s) => s.gm)
   const some = shapes.some((s) => s.gm)
   return field('GMのみ', checkInput(all, (v) => updateSelected({ gm: v }), some && !all))
+}
+
+function common<T>(values: T[]): T | undefined {
+  return values.every((v) => v === values[0]) ? values[0] : undefined
+}
+
+/** 選択中の図形の色の欄 */
+function colorFields(sel: Shape[]): HTMLElement[] {
+  const out: HTMLElement[] = []
+  const inked = sel.filter((s) => s.type !== 'fog' && s.type !== 'image')
+  if (inked.length) {
+    out.push(
+      colorField('線の色', 'line', common(inked.map((s) => s.color ?? '')) ?? '?', (v) =>
+        updateSelected({ color: v || undefined }),
+      ),
+    )
+  }
+  const filled = sel.filter((s) => s.type === 'rect' || (s.type === 'symbol' && !SYMBOLS[s.kind].inWall))
+  if (filled.length) {
+    out.push(
+      colorField('塗りの色', 'fill', common(filled.map((s) => s.fillColor ?? '')) ?? '?', (v) =>
+        updateSelected({ fillColor: v || undefined }),
+      ),
+    )
+  }
+  return out
+}
+
+/** これから描く図形の色 */
+function toolColorPanel(): HTMLElement | null {
+  if (tool === 'select' || tool === 'fog' || tool.startsWith('stamp-')) return null
+  const set = (patch: Partial<typeof defaults>) => {
+    Object.assign(defaults, patch)
+    draft = []
+    renderPanel()
+  }
+  const fields = [colorField('線の色', 'line', defaults.color, (v) => set({ color: v }))]
+  if (tool === 'rect' || (tool.startsWith('sym-') && !SYMBOLS[tool.slice(4) as SymbolKind].inWall)) {
+    fields.push(colorField('塗りの色', 'fill', defaults.fillColor, (v) => set({ fillColor: v })))
+  }
+  return section('色', ...fields)
+}
+
+// ───────── マイ記号 ─────────
+
+function saveStampList(next: Stamp[]) {
+  stamps = next
+  if (!saveStamps(stamps)) alert('マイ記号を保存できませんでした（ブラウザの容量不足）。画像を小さくするか、不要なマイ記号を削除してください。')
+  buildToolbar()
+}
+
+function registerStamp() {
+  const sel = selectedShapes().filter((s) => s.type !== 'fog')
+  if (!sel.length) return
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  for (const s of sel) {
+    const node = shapesLayer.querySelector<SVGGElement>(`[data-id="${s.id}"]`)
+    if (!node) continue
+    const b = node.getBBox()
+    minX = Math.min(minX, b.x)
+    minY = Math.min(minY, b.y)
+    maxX = Math.max(maxX, b.x + b.width)
+    maxY = Math.max(maxY, b.y + b.height)
+  }
+  if (!Number.isFinite(minX)) return
+  const name = prompt('マイ記号の名前を入力してください', sel.length === 1 ? SHAPE_NAMES[sel[0].type] : 'セット')?.trim()
+  if (!name) return
+  // 置くときにマス目からずれないよう、中心は半マス単位にそろえる
+  const cx = Math.round((minX + maxX) / 2 / SNAP) * SNAP
+  const cy = Math.round((minY + maxY) / 2 / SNAP) * SNAP
+  const st: Stamp = {
+    id: newId(),
+    name: name.slice(0, 20),
+    folder: '',
+    shapes: sel.map((s) => moveShape(s, -cx, -cy)),
+    w: maxX - minX,
+    h: maxY - minY,
+  }
+  saveStampList([...stamps, st])
+  setTool(`stamp-${st.id}`)
+}
+
+function updateStamp(id: string, patch: Partial<Stamp>) {
+  saveStampList(stamps.map((s) => (s.id === id ? { ...s, ...patch } : s)))
+  refresh()
+}
+
+function stampToolPanel(st: Stamp): HTMLElement {
+  return section(
+    `マイ記号：${st.name}`,
+    field('名前', textInput(st.name, (v) => updateStamp(st.id, { name: v.trim().slice(0, 20) || st.name }))),
+    field(
+      'フォルダ',
+      withList(
+        textInput(st.folder, (v) => updateStamp(st.id, { folder: v.trim() })),
+        'stamp-folders',
+        stampFolders().filter(Boolean),
+        '（なし）',
+      ),
+    ),
+    note('クリックした位置に置きます。置いたあとは普通の図形として、移動・回転・色の変更ができます。'),
+    row(
+      button('このマイ記号を削除', () => {
+        if (!confirm(`マイ記号「${st.name}」を削除しますか？（置き済みの図形は消えません）`)) return
+        saveStampList(stamps.filter((s) => s.id !== st.id))
+        setTool('select')
+      }, 'danger'),
+    ),
+  )
+}
+
+function stampsPanel(): HTMLElement {
+  return section(
+    'マイ記号',
+    note('図形を選んで「マイ記号に登録」を押すと、自分の記号としてツール欄に追加され、どのマップでも使えます。色を変えた記号や、家具をまとめたセットも登録できます。'),
+    row(button('画像から登録', () => stampInput.click())),
+  )
 }
 
 function actionRows() {
@@ -779,13 +1106,14 @@ function actionRows() {
       button('最前面', () => reorderSelected(true)),
       button('最背面', () => reorderSelected(false)),
     ),
-    row(button('削除', deleteSelected, 'danger')),
+    row(button('マイ記号に登録', registerStamp), button('削除', deleteSelected, 'danger')),
   ]
 }
 
 function multiPanel(sel: Shape[]): HTMLElement {
   return section(
     `${sel.length}個を選択中`,
+    ...colorFields(sel),
     gmField(sel),
     note('ドラッグや矢印キーでまとめて動かせます。'),
     ...actionRows(),
@@ -836,6 +1164,10 @@ function toolDefaultsPanel(): HTMLElement | null {
         note(`次に置く番号：${nextMarkerNum()}（置いた後に右のパネルで変更できます）`),
       )
     default:
+      if (tool.startsWith('stamp-')) {
+        const st = currentStamp()
+        return st ? stampToolPanel(st) : null
+      }
       if (tool.startsWith('sym-')) {
         const def = SYMBOLS[tool.slice(4) as SymbolKind]
         return section(
@@ -866,6 +1198,15 @@ function mapPanel(): HTMLElement {
   return section(
     'マップ設定',
     field('名前', textInput(doc.title, (v) => commit(() => (doc.title = v.trim() || '無題のマップ')))),
+    field(
+      'フォルダ',
+      withList(
+        textInput(doc.folder, (v) => commit(() => (doc.folder = v.trim()))),
+        'map-folders',
+        mapFolders(),
+        '（なし）',
+      ),
+    ),
     field('幅（マス）', numInput(doc.cols, { min: 5, max: 200, step: 1 }, (v) => commit(() => (doc.cols = Math.round(v))))),
     field('高さ（マス）', numInput(doc.rows, { min: 5, max: 200, step: 1 }, (v) => commit(() => (doc.rows = Math.round(v))))),
     field(
@@ -1011,6 +1352,7 @@ function helpPanel(): HTMLElement {
     note('V 選択 / W 壁 / R 部屋 / D 開口 / T 文字 / F 床塗り / B 四角 / C 円 / L 線 / N 番号 / G 霧'),
     note('Ctrl+Z 元に戻す、Ctrl+Y やり直し、Ctrl+C/X/V コピー・切り取り・貼り付け、Ctrl+D 複製、Ctrl+A 全選択、Delete 削除、矢印キーで微調整、Esc で選択ツールへ。'),
     note('「GMのみ」にした図形は、上の「プレイヤー用」をオンにすると画面と出力から隠れます。'),
+    note('記号や文字などは、置く前にカーソルの位置へ半透明のプレビューが出ます。'),
     note('右クリックで回転・複製・GMのみ・削除などのメニュー。Alt を押しながら操作すると吸着しません。'),
     note('Ctrl+ホイールで拡大縮小。マップはこのブラウザに自動保存されます。'),
   )
@@ -1069,6 +1411,15 @@ function selectedPanel(s: Shape): HTMLElement {
         noteArea(s.note ?? '', (v) => updateSelected({ note: v })),
       )
       break
+    case 'image':
+      fields.push(
+        field(
+          '幅（px）',
+          numInput(Math.round(s.w), { min: 5, max: 4000, step: 5 }, (v) => updateSelected({ w: v, h: (v * s.h) / s.w })),
+        ),
+        note('角の青い丸をドラッグしても大きさを変えられます。'),
+      )
+      break
     case 'fog':
       fields.push(
         field('晴らす（探索済み）', checkInput(s.revealed, (v) => updateSelected({ revealed: v }))),
@@ -1090,7 +1441,7 @@ function selectedPanel(s: Shape): HTMLElement {
       )
       break
   }
-  return section(`選択中：${SHAPE_NAMES[s.type]}`, ...fields, gmField([s]), ...actionRows())
+  return section(`選択中：${SHAPE_NAMES[s.type]}`, ...fields, ...colorFields([s]), gmField([s]), ...actionRows())
 }
 
 // ───────────────────────── マウス操作 ─────────────────────────
@@ -1174,34 +1525,19 @@ svg.addEventListener('pointerdown', (e) => {
       }
       refresh()
     }
-  } else if (tool === 'label') {
-    const s: Shape = { id: newId(), type: 'label', x: p.x, y: p.y, text: '部屋名', size: defaults.labelSize }
-    selected = [s.id]
-    setToolOnly('select')
-    commit(() => doc.shapes.push(s))
-    const input = panel.querySelector<HTMLInputElement>('#label-text')
-    input?.focus()
-    input?.select()
-    return
-  } else if (tool === 'marker') {
-    const s: Shape = { id: newId(), type: 'marker', x: p.x, y: p.y, num: nextMarkerNum(), size: defaults.markerSize }
-    commit(() => doc.shapes.push(s))
-    return
-  } else if (tool.startsWith('sym-')) {
-    const kind = tool.slice(4) as SymbolKind
-    const def = SYMBOLS[kind]
-    const s: Shape = {
-      id: newId(),
-      type: 'symbol',
-      kind,
-      x: p.x,
-      y: p.y,
-      size: Math.round(def.size * defaults.symbolScale),
-      rotation: defaults.symbolRotation,
-      flip: defaults.symbolFlip,
-      ...(def.gm ? { gm: true } : {}),
+  } else if (isPlaceTool()) {
+    const made = placeShapes(p)
+    if (!made.length) return
+    if (tool === 'label') {
+      selected = [made[0].id]
+      setToolOnly('select')
+      commit(() => doc.shapes.push(...made))
+      const input = panel.querySelector<HTMLInputElement>('#label-text')
+      input?.focus()
+      input?.select()
+      return
     }
-    commit(() => doc.shapes.push(s))
+    commit(() => doc.shapes.push(...made))
     return
   } else {
     const q = snapPoint(raw, e)
@@ -1227,7 +1563,14 @@ svg.addEventListener('pointermove', (e) => {
   const p = drawing || drag?.kind === 'handle' ? snapPoint(raw, e, drag?.kind === 'handle' ? drag.id : undefined) : snap(raw, e)
   showCursor(p, tool !== 'select' || drag?.kind === 'handle')
   statusEl.textContent = `X ${Math.round((p.x / GRID) * 100) / 100} / Y ${Math.round((p.y / GRID) * 100) / 100}（マス）`
-  if (!drag) return
+  if (!drag) {
+    // クリックで置くツールは、置かれる位置に半透明でプレビューする
+    if (isPlaceTool()) {
+      draft = placeShapes(p)
+      renderOverlay()
+    }
+    return
+  }
 
   if (drag.kind === 'move') {
     const st = gridStep(e)
@@ -1426,7 +1769,12 @@ function finishDrag() {
 svg.addEventListener('pointerup', finishDrag)
 svg.addEventListener('pointercancel', finishDrag)
 svg.addEventListener('pointerleave', () => {
-  if (!drag) cursorDot.setAttribute('visibility', 'hidden')
+  if (drag) return
+  cursorDot.setAttribute('visibility', 'hidden')
+  if (draft.length) {
+    draft = []
+    renderOverlay()
+  }
 })
 
 stage.addEventListener(
@@ -1625,6 +1973,42 @@ imageInput.addEventListener('change', () => {
       visible: true,
     })
     refresh()
+  }
+  img.onerror = () => {
+    URL.revokeObjectURL(url)
+    alert('画像を読み込めませんでした。')
+  }
+  img.src = url
+})
+
+stampInput.addEventListener('change', () => {
+  const f = stampInput.files?.[0]
+  stampInput.value = ''
+  if (!f) return
+  const url = URL.createObjectURL(f)
+  const img = new Image()
+  img.onload = () => {
+    URL.revokeObjectURL(url)
+    // 保存容量を抑えるため長辺 256px に縮小する（透過を保つため PNG）
+    const k = Math.min(1, 256 / Math.max(img.naturalWidth, img.naturalHeight))
+    const c = document.createElement('canvas')
+    c.width = Math.max(1, Math.round(img.naturalWidth * k))
+    c.height = Math.max(1, Math.round(img.naturalHeight * k))
+    c.getContext('2d')!.drawImage(img, 0, 0, c.width, c.height)
+    // 置いたときの大きさは長辺 2マス
+    const fit = (GRID * 2) / Math.max(c.width, c.height)
+    const w = Math.round(c.width * fit)
+    const h = Math.round(c.height * fit)
+    const st: Stamp = {
+      id: newId(),
+      name: f.name.replace(/\.[^.]+$/, '').slice(0, 20) || '画像',
+      folder: '',
+      shapes: [{ id: newId(), type: 'image', x: -w / 2, y: -h / 2, w, h, data: c.toDataURL('image/png') }],
+      w,
+      h,
+    }
+    saveStampList([...stamps, st])
+    setTool(`stamp-${st.id}`)
   }
   img.onerror = () => {
     URL.revokeObjectURL(url)

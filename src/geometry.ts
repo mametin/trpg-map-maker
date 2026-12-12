@@ -10,6 +10,7 @@ export function moveShape(s: Shape, dx: number, dy: number): Shape {
       return { ...s, x1: s.x1 + dx, y1: s.y1 + dy, x2: s.x2 + dx, y2: s.y2 + dy }
     case 'rect':
     case 'area':
+    case 'image':
     case 'fog':
     case 'label':
     case 'marker':
@@ -31,6 +32,7 @@ export function handlesOf(s: Shape): Handle[] {
       ]
     case 'rect':
     case 'area':
+    case 'image':
     case 'fog':
       return [
         { key: 'tl', x: s.x, y: s.y },
@@ -51,6 +53,7 @@ export function applyHandle(s: Shape, key: string, x: number, y: number): Shape 
       return key === 'p1' ? { ...s, x1: x, y1: y } : { ...s, x2: x, y2: y }
     case 'rect':
     case 'area':
+    case 'image':
     case 'fog': {
       const x2 = s.x + s.w
       const y2 = s.y + s.h
@@ -78,6 +81,7 @@ export function isDegenerate(s: Shape): boolean {
       return s.x1 === s.x2 && s.y1 === s.y2
     case 'rect':
     case 'area':
+    case 'image':
     case 'fog':
       return s.w === 0 || s.h === 0
     case 'circle':
@@ -106,6 +110,11 @@ export function rotateShape90(s: Shape, cx: number, cy: number): Shape {
       const a = rot(s.x1, s.y1, cx, cy)
       const b = rot(s.x2, s.y2, cx, cy)
       return { ...s, x1: a.x, y1: a.y, x2: b.x, y2: b.y }
+    }
+    case 'image': {
+      // 画像は縦横比を保ったまま位置だけ回す
+      const c = rot(s.x + s.w / 2, s.y + s.h / 2, cx, cy)
+      return { ...s, x: c.x - s.w / 2, y: c.y - s.h / 2 }
     }
     case 'rect':
     case 'area':

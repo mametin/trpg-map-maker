@@ -46,11 +46,12 @@ const AREA_FILL = {
 
 export function renderShape(s: Shape, player = false): SVGGElement {
   const g = el('g', { 'data-id': s.id })
+  const ink = s.color || INK
   if (s.gm) g.setAttribute('class', 'gm')
   switch (s.type) {
     case 'wall':
       g.append(
-        el('line', { x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2, stroke: INK, 'stroke-width': 4, 'stroke-linecap': 'square' }),
+        el('line', { x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2, stroke: ink, 'stroke-width': 4, 'stroke-linecap': 'square' }),
         hitLine(s.x1, s.y1, s.x2, s.y2),
       )
       break
@@ -58,7 +59,7 @@ export function renderShape(s: Shape, player = false): SVGGElement {
       g.append(el('line', { x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2, stroke: PAPER, 'stroke-width': 8 }))
       if (s.style === 'dashed') {
         g.append(
-          el('line', { x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2, stroke: INK, 'stroke-width': 1.5, 'stroke-dasharray': '4 3' }),
+          el('line', { x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2, stroke: ink, 'stroke-width': 1.5, 'stroke-dasharray': '4 3' }),
         )
       } else if (s.style === 'double') {
         const len = Math.hypot(s.x2 - s.x1, s.y2 - s.y1) || 1
@@ -71,7 +72,7 @@ export function renderShape(s: Shape, player = false): SVGGElement {
               y1: s.y1 + ny * k,
               x2: s.x2 + nx * k,
               y2: s.y2 + ny * k,
-              stroke: INK,
+              stroke: ink,
               'stroke-width': 1.2,
             }),
           )
@@ -87,7 +88,7 @@ export function renderShape(s: Shape, player = false): SVGGElement {
           y1: s.y1,
           x2: s.x2,
           y2: s.y2,
-          stroke: INK,
+          stroke: ink,
           'stroke-width': s.width,
           ...(s.style === 'dashed' ? { 'stroke-dasharray': `${s.width * 6} ${s.width * 5}` } : {}),
         }),
@@ -102,8 +103,8 @@ export function renderShape(s: Shape, player = false): SVGGElement {
           width: s.w,
           height: s.h,
           rx: s.rounded ? Math.min(8, s.w / 4, s.h / 4) : 0,
-          fill: s.fill === 'gray' ? GRAY : PAPER,
-          stroke: INK,
+          fill: s.fillColor || (s.fill === 'gray' ? GRAY : PAPER),
+          stroke: ink,
           'stroke-width': 1.2,
         }),
       )
@@ -128,7 +129,7 @@ export function renderShape(s: Shape, player = false): SVGGElement {
           cy: s.cy,
           r: s.r,
           fill: 'none',
-          stroke: INK,
+          stroke: ink,
           'stroke-width': 1.5,
           ...(s.style === 'dashed' ? { 'stroke-dasharray': '5 4' } : {}),
         }),
@@ -142,7 +143,7 @@ export function renderShape(s: Shape, player = false): SVGGElement {
         'font-size': s.size,
         'font-family': FONT,
         'font-weight': 600,
-        fill: INK,
+        fill: ink,
       })
       t.textContent = s.text
       g.append(t)
@@ -160,11 +161,17 @@ export function renderShape(s: Shape, player = false): SVGGElement {
         fill: PAPER,
       })
       t.textContent = s.num
-      g.append(el('circle', { cx: s.x, cy: s.y, r, fill: INK, stroke: PAPER, 'stroke-width': 1.5 }), t)
+      g.append(el('circle', { cx: s.x, cy: s.y, r, fill: ink, stroke: PAPER, 'stroke-width': 1.5 }), t)
       break
     }
     case 'symbol':
       g.append(renderSymbol(s))
+      break
+    case 'image':
+      g.append(
+        el('image', { href: s.data, x: s.x, y: s.y, width: s.w, height: s.h, preserveAspectRatio: 'none' }),
+        el('rect', { x: s.x, y: s.y, width: s.w, height: s.h, fill: 'transparent' }),
+      )
       break
     case 'fog':
       if (player) {
@@ -216,7 +223,8 @@ function renderSymbol(s: Sym): SVGGElement {
   const g = el('g', {
     transform: `translate(${s.x} ${s.y}) rotate(${s.rotation}) scale(${s.flip ? -k : k} ${k})`,
   })
-  g.append(...def.draw({ ink: INK, paper: PAPER, px: 1 / k }))
+  const paper = def.inWall ? PAPER : s.fillColor || PAPER
+  g.append(...def.draw({ ink: s.color || INK, paper, px: 1 / k }))
   const [x, y, w, h] = def.box
   g.append(el('rect', { x, y, width: w, height: h, fill: 'transparent' }))
   return g
